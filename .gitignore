@@ -9,3 +9,4 @@ build/
 # Archivos del sistema
 .DS_Store
 *.tmp
+*.idsig
