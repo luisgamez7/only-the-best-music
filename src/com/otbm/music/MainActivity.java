@@ -87,6 +87,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     private TextView[] navButtons = new TextView[3];
 
     private EditText searchInput;
+    private TextView exploreChipMarked;
     private ListView activeListView;
     private BaseAdapter activeAdapter;
     private TextView emptyTextView;
@@ -614,14 +615,18 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     }
 
     private void toggleMark(long songId) {
-        if (markedIds.contains(songId)) {
-            markedIds.remove(songId);
+        Long idObj = Long.valueOf(songId);
+        if (markedIds.contains(idObj)) {
+            markedIds.remove(idObj);
         } else {
-            markedIds.add(songId);
+            markedIds.add(idObj);
         }
         prefs.saveMarkedIds(markedIds);
         updateBottomNavStyles();
         updateMarkedActionBar();
+        if (exploreChipMarked != null) {
+            exploreChipMarked.setText("Marcadas (" + markedIds.size() + ")");
+        }
         if (musicService != null && prefs.isOnlyMarked()) {
             musicService.syncQueueWithoutInterrupt(getMarkedSongs());
         }
@@ -818,17 +823,17 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         });
         modeRow.addView(chipFolders, cfLp);
 
-        TextView chipMarked = makeFilterChip("Marcadas (" + markedIds.size() + ")", false);
+        exploreChipMarked = makeFilterChip("Marcadas (" + markedIds.size() + ")", false);
         LinearLayout.LayoutParams cmLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         cmLp.leftMargin = dp(8);
-        chipMarked.setOnClickListener(new View.OnClickListener() {
+        exploreChipMarked.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 switchTab(TAB_MARKED);
             }
         });
-        modeRow.addView(chipMarked, cmLp);
+        modeRow.addView(exploreChipMarked, cmLp);
         page.addView(modeRow);
 
         // Cabecera si estamos dentro de una carpeta específica
@@ -869,10 +874,11 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 @Override
                 public void onClick(View v) {
                     if (areAllMarked(currentSongList)) {
-                        for (Song s : currentSongList) markedIds.remove(s.id);
+                        for (Song s : currentSongList) markedIds.remove(Long.valueOf(s.id));
                     } else {
                         for (Song s : currentSongList) {
-                            if (!markedIds.contains(s.id)) markedIds.add(s.id);
+                            Long idObj = Long.valueOf(s.id);
+                            if (!markedIds.contains(idObj)) markedIds.add(idObj);
                         }
                     }
                     prefs.saveMarkedIds(markedIds);
@@ -888,11 +894,11 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             page.addView(folderHeader);
         }
 
-        // ListView rápida
+        // ListView rápida (sin fastScroll para no interceptar toques en la casilla ✓ del lado derecho)
         activeListView = new ListView(this);
         activeListView.setDivider(null);
         activeListView.setDividerHeight(0);
-        activeListView.setFastScrollEnabled(true);
+        activeListView.setFastScrollEnabled(false);
         activeListView.setPadding(0, dp(4), 0, dp(8));
         activeListView.setClipToPadding(false);
 
@@ -1827,6 +1833,18 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 }
             });
 
+            // También permite marcar/desmarcar manteniendo presionada cualquier canción
+            if (!markedTabMode) {
+                row.setOnLongClickListener(new View.OnLongClickListener() {
+                    @Override
+                    public boolean onLongClick(View v) {
+                        v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+                        toggleMark(song.id);
+                        return true;
+                    }
+                });
+            }
+
             if (markedTabMode) {
                 // Botones rápidos ▲ ▼ para ordenar la cola de reproducción
                 TextView upBtn = makeIconTapButton("▲", 14, position > 0 ? cTextMuted : cBorder);
@@ -1876,26 +1894,33 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 });
                 row.addView(removeBtn);
             } else {
-                // Casilla grande y cómoda ✓ para marcar o desmarcar (como VLC / WMP)
+                // Casilla grande y confiable (52x52 dp) separada del borde del teléfono
                 TextView check = new TextView(MainActivity.this);
                 check.setText(marked ? "✓" : "");
                 check.setTextSize(17);
                 check.setTypeface(null, Typeface.BOLD);
                 check.setTextColor(Color.WHITE);
                 check.setGravity(Gravity.CENTER);
+                check.setClickable(false);
+                check.setFocusable(false);
                 check.setBackground(marked
                         ? roundRect(cPrimary, 8, cPrimary, dp(2))
                         : roundRect(Color.TRANSPARENT, 8, cTextMuted, dp(2)));
+
                 FrameLayout checkTouch = new FrameLayout(MainActivity.this);
-                checkTouch.setPadding(dp(8), dp(8), dp(8), dp(8));
+                checkTouch.setClickable(true);
+                checkTouch.setFocusable(false);
+                checkTouch.setFocusableInTouchMode(false);
+                checkTouch.setPadding(dp(6), dp(6), dp(12), dp(6));
                 checkTouch.addView(check, new FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER));
                 checkTouch.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
+                        v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
                         toggleMark(song.id);
                     }
                 });
-                row.addView(checkTouch);
+                row.addView(checkTouch, new LinearLayout.LayoutParams(dp(52), dp(52)));
             }
 
             return row;
