@@ -80,7 +80,16 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     private LinearLayout rootLayout;
     private FrameLayout contentFrame;
     private LinearLayout miniPlayer;
-    private TextView miniTitle, miniSub, miniPlayBtn, miniNextBtn;
+    private View miniTopAccent;
+    private FrameLayout miniIconBox;
+    private LiveBarsView miniLiveBars;
+    private TextView miniTitle, miniSub, miniPlayBtn, miniNextBtn, miniLocateBtn;
+    private SeekBar miniSeekBar;
+    private TextView miniCurTime, miniTotTime;
+    private boolean miniSeeking = false;
+    private TextView activePlayingRowTimeTv;
+    private long activePlayingRowSongId = -1;
+    private String activePlayingRowExtra = "";
     private LinearLayout markedActionBar;
     private TextView markedActionText, markedPlayBtn;
     private LinearLayout bottomNav;
@@ -114,7 +123,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         @Override
         public void run() {
             updatePlayerProgress();
-            uiHandler.postDelayed(this, 500);
+            uiHandler.postDelayed(this, 250);
         }
     };
 
@@ -320,29 +329,37 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         rootLayout.addView(sep1, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(0.75f))));
 
-        // Mini reproductor fijo arriba de las pestañas
+        // Mini reproductor destacado con tiempo en vivo y barra arrastrable SIEMPRE visible
         miniPlayer = new LinearLayout(this);
-        miniPlayer.setOrientation(LinearLayout.HORIZONTAL);
-        miniPlayer.setGravity(Gravity.CENTER_VERTICAL);
-        miniPlayer.setPadding(dp(12), dp(8), dp(8), dp(8));
-        miniPlayer.setBackgroundColor(cSurfaceAlt);
+        miniPlayer.setOrientation(LinearLayout.VERTICAL);
+        miniPlayer.setBackgroundColor(cGreenSoft);
         miniPlayer.setVisibility(View.GONE);
-        miniPlayer.setOnClickListener(new View.OnClickListener() {
+
+        miniTopAccent = new View(this);
+        miniTopAccent.setBackgroundColor(cGreen);
+        miniPlayer.addView(miniTopAccent, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(3)));
+
+        LinearLayout miniTopRow = new LinearLayout(this);
+        miniTopRow.setOrientation(LinearLayout.HORIZONTAL);
+        miniTopRow.setGravity(Gravity.CENTER_VERTICAL);
+        miniTopRow.setPadding(dp(12), dp(8), dp(6), dp(2));
+        miniTopRow.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 openPlayerDialog();
             }
         });
 
-        TextView miniIcon = new TextView(this);
-        miniIcon.setText("♪");
-        miniIcon.setTextSize(19);
-        miniIcon.setTextColor(Color.WHITE);
-        miniIcon.setGravity(Gravity.CENTER);
-        miniIcon.setBackground(roundRect(cPrimary, 10, 0, 0));
+        miniIconBox = new FrameLayout(this);
+        miniIconBox.setBackground(roundRect(cGreen, 10, 0, 0));
+        miniLiveBars = new LiveBarsView(this);
+        miniLiveBars.setBarColor(Color.WHITE);
+        miniIconBox.addView(miniLiveBars, new FrameLayout.LayoutParams(
+                dp(26), dp(24), Gravity.CENTER));
         LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(40), dp(40));
         iconLp.rightMargin = dp(10);
-        miniPlayer.addView(miniIcon, iconLp);
+        miniTopRow.addView(miniIconBox, iconLp);
 
         LinearLayout miniTexts = new LinearLayout(this);
         miniTexts.setOrientation(LinearLayout.VERTICAL);
@@ -353,32 +370,97 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         miniTitle.setSingleLine(true);
         miniTitle.setEllipsize(TextUtils.TruncateAt.END);
         miniSub = new TextView(this);
-        miniSub.setTextColor(cTextMuted);
-        miniSub.setTextSize(12);
+        miniSub.setTextColor(cGreen);
+        miniSub.setTextSize(11);
+        miniSub.setTypeface(null, Typeface.BOLD);
         miniSub.setSingleLine(true);
         miniSub.setEllipsize(TextUtils.TruncateAt.END);
         miniTexts.addView(miniTitle);
         miniTexts.addView(miniSub);
-        miniPlayer.addView(miniTexts, new LinearLayout.LayoutParams(
+        miniTopRow.addView(miniTexts, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        miniPlayBtn = makeIconTapButton("▶", 20, cPrimary);
+        miniLocateBtn = makeIconTapButton("⌖", 20, cGreen);
+        miniLocateBtn.setMinimumWidth(dp(38));
+        miniLocateBtn.setContentDescription("Ir a la canción que suena");
+        miniLocateBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                scrollToCurrentSong();
+            }
+        });
+        miniTopRow.addView(miniLocateBtn);
+
+        miniPlayBtn = makeIconTapButton("▶", 20, cGreen);
+        miniPlayBtn.setMinimumWidth(dp(42));
         miniPlayBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 if (musicService != null) musicService.togglePlayPause();
             }
         });
-        miniPlayer.addView(miniPlayBtn);
+        miniTopRow.addView(miniPlayBtn);
 
         miniNextBtn = makeIconTapButton("⏭", 19, cText);
+        miniNextBtn.setMinimumWidth(dp(40));
         miniNextBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 if (musicService != null) musicService.playNext(false);
             }
         });
-        miniPlayer.addView(miniNextBtn);
+        miniTopRow.addView(miniNextBtn);
+        miniPlayer.addView(miniTopRow);
+
+        // Fila de tiempo en vivo + barra deslizable con el dedo (siempre visible)
+        LinearLayout miniSeekRow = new LinearLayout(this);
+        miniSeekRow.setOrientation(LinearLayout.HORIZONTAL);
+        miniSeekRow.setGravity(Gravity.CENTER_VERTICAL);
+        miniSeekRow.setPadding(dp(12), 0, dp(12), dp(8));
+
+        miniCurTime = new TextView(this);
+        miniCurTime.setText("0:00");
+        miniCurTime.setTextSize(11);
+        miniCurTime.setTypeface(null, Typeface.BOLD);
+        miniCurTime.setTextColor(cGreen);
+        miniCurTime.setMinWidth(dp(38));
+        miniSeekRow.addView(miniCurTime);
+
+        miniSeekBar = new SeekBar(this);
+        miniSeekBar.setPadding(dp(10), dp(4), dp(10), dp(4));
+        miniSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {
+                miniSeeking = true;
+            }
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (fromUser && miniCurTime != null) {
+                    miniCurTime.setText(formatMs(progress));
+                }
+            }
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+                miniSeeking = false;
+                if (musicService != null) {
+                    musicService.seekTo(seekBar.getProgress());
+                    updatePlayerProgress();
+                }
+            }
+        });
+        miniSeekRow.addView(miniSeekBar, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        miniTotTime = new TextView(this);
+        miniTotTime.setText("0:00");
+        miniTotTime.setTextSize(11);
+        miniTotTime.setTextColor(cTextMuted);
+        miniTotTime.setMinWidth(dp(38));
+        miniTotTime.setGravity(Gravity.END);
+        miniSeekRow.addView(miniTotTime);
+
+        miniPlayer.addView(miniSeekRow);
+
         rootLayout.addView(miniPlayer, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -1407,14 +1489,63 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         Song current = musicService != null ? musicService.getCurrentSong() : null;
         if (current == null) {
             miniPlayer.setVisibility(View.GONE);
+            if (miniLiveBars != null) miniLiveBars.setPlaying(false);
             return;
         }
         miniPlayer.setVisibility(View.VISIBLE);
         miniTitle.setText(current.title);
         boolean playing = musicService.isPlaying();
         String mode = prefs.isOnlyMarked() && !markedIds.isEmpty() ? "Solo marcadas" : "Todas";
-        miniSub.setText((playing ? "♪ Sonando · " : "⏸ En pausa · ") + mode + " · " + current.folder);
+        miniSub.setText((playing ? "● SONANDO · " : "⏸ EN PAUSA · ") + mode + " · " + current.folder);
+        miniSub.setTextColor(playing ? cGreen : cTextMuted);
+        miniTopAccent.setBackgroundColor(playing ? cGreen : cPrimary);
+        miniIconBox.setBackground(roundRect(playing ? cGreen : cPrimary, 10, 0, 0));
+        miniLiveBars.setPlaying(playing);
         miniPlayBtn.setText(playing ? "⏸" : "▶");
+        miniPlayBtn.setTextColor(playing ? cGreen : cPrimary);
+        miniLocateBtn.setTextColor(playing ? cGreen : cPrimary);
+        miniCurTime.setTextColor(playing ? cGreen : cPrimary);
+        updatePlayerProgress();
+    }
+
+    private void scrollToCurrentSong() {
+        if (musicService == null || musicService.getCurrentSong() == null) return;
+        Song current = musicService.getCurrentSong();
+
+        if (activeTab == TAB_MARKED) {
+            List<Song> marked = getMarkedSongs();
+            for (int i = 0; i < marked.size(); i++) {
+                if (marked.get(i).id == current.id && activeListView != null) {
+                    activeListView.setSelection(i);
+                    return;
+                }
+            }
+        }
+
+        activeTab = TAB_EXPLORE;
+        showFoldersMode = false;
+        selectedFolderName = null;
+        searchQuery = "";
+        updateBottomNavStyles();
+        renderExploreTab();
+
+        final List<Song> displayed = getDisplayedExploreSongs();
+        int idx = -1;
+        for (int i = 0; i < displayed.size(); i++) {
+            if (displayed.get(i).id == current.id) {
+                idx = i;
+                break;
+            }
+        }
+        final int targetIdx = idx;
+        if (targetIdx >= 0 && activeListView != null) {
+            activeListView.post(new Runnable() {
+                @Override
+                public void run() {
+                    activeListView.smoothScrollToPositionFromTop(targetIdx, dp(64), 250);
+                }
+            });
+        }
     }
 
     private void openPlayerDialog() {
@@ -1552,32 +1683,52 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         times.addView(dlgTotTime);
         root.addView(times);
 
-        // Botones grandes de control
+        // Botones grandes de control (con -10s y +10s para adelantar/retroceder fácil)
         LinearLayout ctrls = new LinearLayout(this);
         ctrls.setOrientation(LinearLayout.HORIZONTAL);
         ctrls.setGravity(Gravity.CENTER);
         ctrls.setPadding(0, dp(6), 0, dp(22));
 
+        TextView rew10 = new TextView(this);
+        rew10.setText("-10s");
+        rew10.setTextSize(12);
+        rew10.setTypeface(null, Typeface.BOLD);
+        rew10.setTextColor(cTextMuted);
+        rew10.setGravity(Gravity.CENTER);
+        rew10.setBackground(roundRect(cSurfaceAlt, 22, 0, 0));
+        rew10.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (musicService != null) {
+                    musicService.seekTo(musicService.getCurrentPosition() - 10000);
+                    updatePlayerProgress();
+                }
+            }
+        });
+        LinearLayout.LayoutParams r10Lp = new LinearLayout.LayoutParams(dp(44), dp(44));
+        r10Lp.rightMargin = dp(10);
+        ctrls.addView(rew10, r10Lp);
+
         TextView prev = new TextView(this);
         prev.setText("⏮");
-        prev.setTextSize(26);
+        prev.setTextSize(24);
         prev.setTextColor(cText);
         prev.setGravity(Gravity.CENTER);
-        prev.setBackground(roundRect(cSurfaceAlt, 28, 0, 0));
+        prev.setBackground(roundRect(cSurfaceAlt, 26, 0, 0));
         prev.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { if (musicService != null) musicService.playPrevious(); }
         });
-        ctrls.addView(prev, new LinearLayout.LayoutParams(dp(56), dp(56)));
+        ctrls.addView(prev, new LinearLayout.LayoutParams(dp(52), dp(52)));
 
         dlgPlayBtn = new TextView(this);
         dlgPlayBtn.setText("▶");
-        dlgPlayBtn.setTextSize(30);
+        dlgPlayBtn.setTextSize(28);
         dlgPlayBtn.setTextColor(Color.WHITE);
         dlgPlayBtn.setGravity(Gravity.CENTER);
-        dlgPlayBtn.setBackground(roundRect(cPrimary, 38, 0, 0));
-        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(dp(76), dp(76));
-        playLp.leftMargin = dp(22);
-        playLp.rightMargin = dp(22);
+        dlgPlayBtn.setBackground(roundRect(cPrimary, 36, 0, 0));
+        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(dp(72), dp(72));
+        playLp.leftMargin = dp(14);
+        playLp.rightMargin = dp(14);
         dlgPlayBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { if (musicService != null) musicService.togglePlayPause(); }
         });
@@ -1585,14 +1736,34 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
 
         TextView next = new TextView(this);
         next.setText("⏭");
-        next.setTextSize(26);
+        next.setTextSize(24);
         next.setTextColor(cText);
         next.setGravity(Gravity.CENTER);
-        next.setBackground(roundRect(cSurfaceAlt, 28, 0, 0));
+        next.setBackground(roundRect(cSurfaceAlt, 26, 0, 0));
         next.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { if (musicService != null) musicService.playNext(false); }
         });
-        ctrls.addView(next, new LinearLayout.LayoutParams(dp(56), dp(56)));
+        ctrls.addView(next, new LinearLayout.LayoutParams(dp(52), dp(52)));
+
+        TextView fwd10 = new TextView(this);
+        fwd10.setText("+10s");
+        fwd10.setTextSize(12);
+        fwd10.setTypeface(null, Typeface.BOLD);
+        fwd10.setTextColor(cTextMuted);
+        fwd10.setGravity(Gravity.CENTER);
+        fwd10.setBackground(roundRect(cSurfaceAlt, 22, 0, 0));
+        fwd10.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (musicService != null) {
+                    musicService.seekTo(musicService.getCurrentPosition() + 10000);
+                    updatePlayerProgress();
+                }
+            }
+        });
+        LinearLayout.LayoutParams f10Lp = new LinearLayout.LayoutParams(dp(44), dp(44));
+        f10Lp.leftMargin = dp(10);
+        ctrls.addView(fwd10, f10Lp);
         root.addView(ctrls);
 
         // Modos: Solo marcadas | Repetir | Aleatorio
@@ -1684,19 +1855,46 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     }
 
     private void updatePlayerProgress() {
-        if (musicService == null || playerDialog == null || !playerDialog.isShowing()) return;
-        if (dlgSeeking) return;
-        int dur = musicService.getDuration();
-        int pos = musicService.getCurrentPosition();
-        dlgSeekBar.setMax(Math.max(1, dur));
-        dlgSeekBar.setProgress(pos);
-        dlgCurTime.setText(formatMs(pos));
-        dlgTotTime.setText(formatMs(dur));
+        if (musicService == null) return;
+        Song cur = musicService.getCurrentSong();
+        if (cur == null) return;
+
+        int dur = Math.max(musicService.getDuration(), (int) cur.durationMs);
+        int pos = Math.max(0, Math.min(musicService.getCurrentPosition(), Math.max(1, dur)));
+        String posText = formatMs(pos);
+        String durText = formatMs(dur);
+
+        // Actualiza el mini-reproductor siempre visible
+        if (miniSeekBar != null && !miniSeeking) {
+            miniSeekBar.setMax(Math.max(1, dur));
+            miniSeekBar.setProgress(pos);
+            miniCurTime.setText(posText);
+            miniTotTime.setText(durText);
+        }
+
+        // Actualiza el diálogo de pantalla completa si está abierto
+        if (playerDialog != null && playerDialog.isShowing() && !dlgSeeking) {
+            dlgSeekBar.setMax(Math.max(1, dur));
+            dlgSeekBar.setProgress(pos);
+            dlgCurTime.setText(posText);
+            dlgTotTime.setText(durText);
+        }
+
+        // Actualiza el tiempo en vivo directamente en la fila de la canción que suena
+        if (activePlayingRowTimeTv != null && activePlayingRowSongId == cur.id) {
+            activePlayingRowTimeTv.setText(posText + " / " + durText + activePlayingRowExtra);
+        }
     }
 
     private String formatMs(long ms) {
-        long sec = Math.max(0, ms / 1000L);
-        return String.format(Locale.US, "%d:%02d", sec / 60L, sec % 60L);
+        long totalSec = Math.max(0, ms / 1000L);
+        long h = totalSec / 3600L;
+        long m = (totalSec % 3600L) / 60L;
+        long s = totalSec % 60L;
+        if (h > 0) {
+            return String.format(Locale.US, "%d:%02d:%02d", h, m, s);
+        }
+        return String.format(Locale.US, "%d:%02d", m, s);
     }
 
     // ---- Renombrar canción (solo visual dentro de la app, seguro para tu archivo en Files) ----
@@ -1879,59 +2077,76 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
 
         @Override
         public View getView(int position, View convertView, ViewGroup parent) {
-            LinearLayout row;
-            TextView titleTv, subTv;
-            if (convertView == null) {
-                row = new LinearLayout(MainActivity.this);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setPadding(dp(16), dp(12), dp(16), dp(12));
+            final MusicScanner.FolderGroup g = items.get(position);
+            Song current = musicService != null ? musicService.getCurrentSong() : null;
+            boolean hasCurrent = (current != null && g.name.equals(current.folder));
+            boolean isPlayingHere = hasCurrent && musicService.isPlaying();
 
+            LinearLayout row = new LinearLayout(MainActivity.this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(hasCurrent ? dp(10) : dp(16), dp(10), dp(16), dp(10));
+            if (hasCurrent) {
+                row.setBackground(roundRect(cGreenSoft, 14, cGreen, dp(1.5f)));
+            }
+
+            if (hasCurrent) {
+                View accent = new View(MainActivity.this);
+                accent.setBackground(roundRect(cGreen, 3, 0, 0));
+                LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(dp(5), dp(42));
+                aLp.rightMargin = dp(10);
+                row.addView(accent, aLp);
+            }
+
+            FrameLayout iconBox = new FrameLayout(MainActivity.this);
+            iconBox.setBackground(roundRect(hasCurrent ? cGreen : cPrimarySoft, 12, 0, 0));
+            if (hasCurrent) {
+                LiveBarsView bars = new LiveBarsView(MainActivity.this);
+                bars.setBarColor(Color.WHITE);
+                bars.setPlaying(isPlayingHere);
+                iconBox.addView(bars, new FrameLayout.LayoutParams(dp(26), dp(24), Gravity.CENTER));
+            } else {
                 TextView icon = new TextView(MainActivity.this);
                 icon.setText("📁");
                 icon.setTextSize(22);
                 icon.setGravity(Gravity.CENTER);
-                icon.setBackground(roundRect(cPrimarySoft, 12, 0, 0));
-                LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(dp(46), dp(46));
-                iLp.rightMargin = dp(14);
-                row.addView(icon, iLp);
-
-                LinearLayout texts = new LinearLayout(MainActivity.this);
-                texts.setOrientation(LinearLayout.VERTICAL);
-                titleTv = new TextView(MainActivity.this);
-                titleTv.setTextSize(15);
-                titleTv.setTypeface(null, Typeface.BOLD);
-                subTv = new TextView(MainActivity.this);
-                subTv.setTextSize(12);
-                texts.addView(titleTv);
-                texts.addView(subTv);
-                row.addView(texts, new LinearLayout.LayoutParams(
-                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-                TextView arrow = new TextView(MainActivity.this);
-                arrow.setText("›");
-                arrow.setTextSize(22);
-                arrow.setTextColor(cTextMuted);
-                row.addView(arrow);
-
-                row.setTag(new TextView[]{titleTv, subTv});
-            } else {
-                row = (LinearLayout) convertView;
-                TextView[] holder = (TextView[]) row.getTag();
-                titleTv = holder[0];
-                subTv = holder[1];
+                iconBox.addView(icon, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             }
+            LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(dp(46), dp(46));
+            iLp.rightMargin = dp(14);
+            row.addView(iconBox, iLp);
 
-            final MusicScanner.FolderGroup g = items.get(position);
+            LinearLayout texts = new LinearLayout(MainActivity.this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+
+            TextView titleTv = new TextView(MainActivity.this);
+            titleTv.setText(g.name);
+            titleTv.setTextSize(15);
+            titleTv.setTypeface(null, Typeface.BOLD);
+            titleTv.setTextColor(hasCurrent ? cGreen : cText);
+            texts.addView(titleTv);
+
             int markedInFolder = 0;
             for (Song s : g.songs) {
                 if (markedIds.contains(s.id)) markedInFolder++;
             }
-            titleTv.setText(g.name);
-            titleTv.setTextColor(cText);
+            TextView subTv = new TextView(MainActivity.this);
             String extra = markedInFolder > 0 ? " · " + markedInFolder + " marcadas" : "";
-            subTv.setText(g.songs.size() + (g.songs.size() == 1 ? " canción" : " canciones") + extra);
-            subTv.setTextColor(markedInFolder > 0 ? cPrimary : cTextMuted);
+            String prefix = isPlayingHere ? "● SONANDO AQUÍ · " : (hasCurrent ? "⏸ EN PAUSA AQUÍ · " : "");
+            subTv.setText(prefix + g.songs.size() + (g.songs.size() == 1 ? " canción" : " canciones") + extra);
+            subTv.setTextSize(12);
+            subTv.setTypeface(null, hasCurrent ? Typeface.BOLD : Typeface.NORMAL);
+            subTv.setTextColor(hasCurrent ? cGreen : (markedInFolder > 0 ? cPrimary : cTextMuted));
+            texts.addView(subTv);
+            row.addView(texts, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView arrow = new TextView(MainActivity.this);
+            arrow.setText("›");
+            arrow.setTextSize(22);
+            arrow.setTextColor(hasCurrent ? cGreen : cTextMuted);
+            row.addView(arrow);
 
             row.setOnClickListener(new View.OnClickListener() {
                 @Override
@@ -1966,44 +2181,112 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             boolean isCurrent = (current != null && current.id == song.id);
             boolean isPlaying = isCurrent && musicService.isPlaying();
 
+            LinearLayout outerWrap = new LinearLayout(MainActivity.this);
+            outerWrap.setOrientation(LinearLayout.VERTICAL);
+            if (isCurrent) {
+                outerWrap.setPadding(dp(8), dp(4), dp(8), dp(4));
+            }
+
             LinearLayout row = new LinearLayout(MainActivity.this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(14), dp(10), dp(10), dp(10));
-            row.setBackgroundColor(isCurrent ? cGreenSoft : (marked && !markedTabMode ? cPrimarySoft : Color.TRANSPARENT));
+            if (isCurrent) {
+                row.setPadding(dp(8), dp(10), dp(6), dp(10));
+                row.setBackground(roundRect(cGreenSoft, 14, cGreen, dp(1.5f)));
+            } else {
+                row.setPadding(dp(14), dp(10), dp(10), dp(10));
+                row.setBackgroundColor(marked && !markedTabMode ? cPrimarySoft : Color.TRANSPARENT);
+            }
 
-            // Ícono limpio de audio estilo Google Files
-            TextView icon = new TextView(MainActivity.this);
-            icon.setText(isPlaying ? "♪" : "♫");
-            icon.setTextSize(19);
-            icon.setGravity(Gravity.CENTER);
-            icon.setTextColor(isCurrent ? Color.WHITE : cPrimary);
-            icon.setBackground(roundRect(isCurrent ? cGreen : cPrimarySoft, 12, 0, 0));
+            // Barra vertical gruesa verde para distinguir de inmediato la canción que suena
+            if (isCurrent) {
+                View accentBar = new View(MainActivity.this);
+                accentBar.setBackground(roundRect(cGreen, 3, 0, 0));
+                LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(dp(5), dp(46));
+                aLp.rightMargin = dp(10);
+                row.addView(accentBar, aLp);
+            }
+
+            // Ícono: barras animadas en vivo si suena, ♫ limpio si no
+            FrameLayout iconBox = new FrameLayout(MainActivity.this);
+            iconBox.setBackground(roundRect(isCurrent ? cGreen : cPrimarySoft, 12, 0, 0));
+            if (isCurrent) {
+                LiveBarsView bars = new LiveBarsView(MainActivity.this);
+                bars.setBarColor(Color.WHITE);
+                bars.setPlaying(isPlaying);
+                iconBox.addView(bars, new FrameLayout.LayoutParams(dp(26), dp(24), Gravity.CENTER));
+            } else {
+                TextView icon = new TextView(MainActivity.this);
+                icon.setText("♫");
+                icon.setTextSize(19);
+                icon.setGravity(Gravity.CENTER);
+                icon.setTextColor(cPrimary);
+                iconBox.addView(icon, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            }
             LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(dp(44), dp(44));
             iLp.rightMargin = dp(12);
-            row.addView(icon, iLp);
+            row.addView(iconBox, iLp);
 
-            // Título + detalles (Carpeta · Duración · Tamaño)
+            // Título + insignia SONANDO + tiempo en vivo / duración
             LinearLayout texts = new LinearLayout(MainActivity.this);
             texts.setOrientation(LinearLayout.VERTICAL);
 
             TextView titleTv = new TextView(MainActivity.this);
             titleTv.setText(song.title);
-            titleTv.setTextSize(14);
+            titleTv.setTextSize(isCurrent ? 15 : 14);
             titleTv.setTypeface(null, (isCurrent || marked) ? Typeface.BOLD : Typeface.NORMAL);
             titleTv.setTextColor(isCurrent ? cGreen : cText);
             titleTv.setSingleLine(true);
             titleTv.setEllipsize(TextUtils.TruncateAt.END);
             texts.addView(titleTv);
 
-            TextView subTv = new TextView(MainActivity.this);
-            String statePrefix = isPlaying ? "Sonando · " : (isCurrent ? "En pausa · " : "");
-            subTv.setText(statePrefix + song.folder + " · " + song.getFormattedDuration() + " · " + song.getFormattedSize());
-            subTv.setTextSize(12);
-            subTv.setTextColor(isCurrent ? cGreen : cTextMuted);
-            subTv.setSingleLine(true);
-            subTv.setEllipsize(TextUtils.TruncateAt.END);
-            texts.addView(subTv);
+            if (isCurrent) {
+                LinearLayout badgeRow = new LinearLayout(MainActivity.this);
+                badgeRow.setOrientation(LinearLayout.HORIZONTAL);
+                badgeRow.setGravity(Gravity.CENTER_VERTICAL);
+                LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                brLp.topMargin = dp(3);
+
+                TextView pill = new TextView(MainActivity.this);
+                pill.setText(isPlaying ? "● SONANDO" : "⏸ PAUSA");
+                pill.setTextSize(10);
+                pill.setTypeface(null, Typeface.BOLD);
+                pill.setTextColor(Color.WHITE);
+                pill.setPadding(dp(7), dp(2), dp(7), dp(2));
+                pill.setBackground(roundRect(isPlaying ? cGreen : cTextMuted, 10, 0, 0));
+                LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                pLp.rightMargin = dp(7);
+                badgeRow.addView(pill, pLp);
+
+                int dur = musicService != null ? Math.max(musicService.getDuration(), (int) song.durationMs) : (int) song.durationMs;
+                int pos = musicService != null ? Math.max(0, Math.min(musicService.getCurrentPosition(), Math.max(1, dur))) : 0;
+                TextView liveTimeTv = new TextView(MainActivity.this);
+                String extra = " · " + song.folder;
+                liveTimeTv.setText(formatMs(pos) + " / " + formatMs(dur) + extra);
+                liveTimeTv.setTextSize(12);
+                liveTimeTv.setTypeface(null, Typeface.BOLD);
+                liveTimeTv.setTextColor(cGreen);
+                liveTimeTv.setSingleLine(true);
+                liveTimeTv.setEllipsize(TextUtils.TruncateAt.END);
+                badgeRow.addView(liveTimeTv);
+
+                activePlayingRowTimeTv = liveTimeTv;
+                activePlayingRowSongId = song.id;
+                activePlayingRowExtra = extra;
+
+                texts.addView(badgeRow, brLp);
+            } else {
+                TextView subTv = new TextView(MainActivity.this);
+                subTv.setText(song.folder + " · " + song.getFormattedDuration() + " · " + song.getFormattedSize());
+                subTv.setTextSize(12);
+                subTv.setTextColor(cTextMuted);
+                subTv.setSingleLine(true);
+                subTv.setEllipsize(TextUtils.TruncateAt.END);
+                texts.addView(subTv);
+            }
 
             row.addView(texts, new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -2130,7 +2413,8 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 row.addView(checkTouch, new LinearLayout.LayoutParams(dp(48), dp(52)));
             }
 
-            return row;
+            outerWrap.addView(row);
+            return outerWrap;
         }
     }
 }
