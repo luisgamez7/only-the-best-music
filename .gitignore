@@ -10,3 +10,5 @@ build/
 .DS_Store
 *.tmp
 *.idsig
+
+!descargas/*.apk
