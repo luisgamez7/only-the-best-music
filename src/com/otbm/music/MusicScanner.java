@@ -101,7 +101,12 @@ public class MusicScanner {
                 String folder = extractFolderName(path, relPath);
                 Uri contentUri = ContentUris.withAppendedId(collection, id);
 
-                result.add(new Song(id, title, artist, folder, path, contentUri, dur, size, dateAdded));
+                Song song = new Song(id, title, artist, folder, path, contentUri, dur, size, dateAdded);
+                String customTitle = new Prefs(context).getCustomTitle(id);
+                if (customTitle != null && !customTitle.trim().isEmpty()) {
+                    song.title = customTitle.trim();
+                }
+                result.add(song);
             }
         } catch (Exception ignored) {
         } finally {
@@ -112,7 +117,7 @@ public class MusicScanner {
             Collections.sort(result, new Comparator<Song>() {
                 @Override
                 public int compare(Song a, Song b) {
-                    return a.title.compareToIgnoreCase(b.title);
+                    return Song.compareNatural(a.title, b.title);
                 }
             });
         }
@@ -153,7 +158,7 @@ public class MusicScanner {
         Collections.sort(list, new Comparator<FolderGroup>() {
             @Override
             public int compare(FolderGroup a, FolderGroup b) {
-                return a.name.compareToIgnoreCase(b.name);
+                return Song.compareNatural(a.name, b.name);
             }
         });
         return list;

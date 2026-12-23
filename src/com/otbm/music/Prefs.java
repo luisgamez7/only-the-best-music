@@ -30,9 +30,12 @@ public class Prefs {
     public static final int SORT_RECENT = 1;
 
     private final SharedPreferences sp;
+    private final SharedPreferences titlesSp;
 
     public Prefs(Context context) {
-        this.sp = context.getApplicationContext().getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        Context appCtx = context.getApplicationContext();
+        this.sp = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        this.titlesSp = appCtx.getSharedPreferences("otbm_custom_titles_v1", Context.MODE_PRIVATE);
     }
 
     public List<Long> loadMarkedIds() {
@@ -144,5 +147,18 @@ public class Prefs {
 
     public void setBassBoost(int strength) {
         sp.edit().putInt(KEY_BASS_BOOST, Math.max(0, Math.min(1000, strength))).apply();
+    }
+
+    public String getCustomTitle(long songId) {
+        return titlesSp.getString(String.valueOf(songId), null);
+    }
+
+    public void setCustomTitle(long songId, String newTitle) {
+        String key = String.valueOf(songId);
+        if (newTitle == null || newTitle.trim().isEmpty()) {
+            titlesSp.edit().remove(key).apply();
+        } else {
+            titlesSp.edit().putString(key, newTitle.trim()).apply();
+        }
     }
 }

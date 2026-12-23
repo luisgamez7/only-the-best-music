@@ -989,6 +989,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         List<Song> res = new ArrayList<>();
         for (Song s : base) {
             if (s.title.toLowerCase(Locale.ROOT).contains(q)
+                    || s.originalTitle.toLowerCase(Locale.ROOT).contains(q)
                     || s.artist.toLowerCase(Locale.ROOT).contains(q)
                     || s.folder.toLowerCase(Locale.ROOT).contains(q)) {
                 res.add(s);
@@ -1479,14 +1480,38 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         root.addView(centerArt, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // Título y metadatos
+        // Título, botón renombrar y metadatos
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+
         dlgTitle = new TextView(this);
         dlgTitle.setTextSize(22);
         dlgTitle.setTypeface(null, Typeface.BOLD);
         dlgTitle.setTextColor(cText);
         dlgTitle.setMaxLines(2);
         dlgTitle.setEllipsize(TextUtils.TruncateAt.END);
-        root.addView(dlgTitle);
+        titleRow.addView(dlgTitle, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView dlgRenameBtn = new TextView(this);
+        dlgRenameBtn.setText("✎");
+        dlgRenameBtn.setTextSize(20);
+        dlgRenameBtn.setTextColor(cPrimary);
+        dlgRenameBtn.setGravity(Gravity.CENTER);
+        dlgRenameBtn.setBackground(roundRect(cPrimarySoft, 18, 0, 0));
+        LinearLayout.LayoutParams rnLp = new LinearLayout.LayoutParams(dp(42), dp(42));
+        rnLp.leftMargin = dp(10);
+        dlgRenameBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (musicService != null && musicService.getCurrentSong() != null) {
+                    showRenameDialog(musicService.getCurrentSong());
+                }
+            }
+        });
+        titleRow.addView(dlgRenameBtn, rnLp);
+        root.addView(titleRow);
 
         dlgMeta = new TextView(this);
         dlgMeta.setTextSize(14);
@@ -1674,6 +1699,172 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         return String.format(Locale.US, "%d:%02d", sec / 60L, sec % 60L);
     }
 
+    // ---- Renombrar canción (solo visual dentro de la app, seguro para tu archivo en Files) ----
+    private void showRenameDialog(final Song song) {
+        if (song == null) return;
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(20), dp(20), dp(16));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView heading = new TextView(this);
+        heading.setText("Renombrar canción");
+        heading.setTextSize(18);
+        heading.setTypeface(null, Typeface.BOLD);
+        heading.setTextColor(cText);
+        box.addView(heading);
+
+        TextView origLabel = new TextView(this);
+        origLabel.setText("Original: " + song.originalTitle);
+        origLabel.setTextSize(12);
+        origLabel.setTextColor(cTextMuted);
+        origLabel.setPadding(0, dp(4), 0, dp(10));
+        origLabel.setMaxLines(2);
+        origLabel.setEllipsize(TextUtils.TruncateAt.END);
+        box.addView(origLabel);
+
+        final EditText input = new EditText(this);
+        input.setText(song.title);
+        input.setSelectAllOnFocus(true);
+        input.setSingleLine(true);
+        input.setTextSize(15);
+        input.setTextColor(cText);
+        input.setHintTextColor(cTextMuted);
+        input.setHint("Escribe el nuevo nombre");
+        input.setPadding(dp(12), dp(10), dp(12), dp(10));
+        input.setBackground(roundRect(cSurfaceAlt, 12, cBorder, dp(1)));
+        box.addView(input, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView tip = new TextView(this);
+        tip.setText("Tip: usa números como «01 - », «02 - » para ordenarlas como quieras. No altera tu archivo en Files.");
+        tip.setTextSize(12);
+        tip.setTextColor(cTextMuted);
+        tip.setPadding(0, dp(8), 0, dp(14));
+        tip.setLineSpacing(dp(2), 1f);
+        box.addView(tip);
+
+        // Botones
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+
+        TextView cancelBtn = new TextView(this);
+        cancelBtn.setText("Cancelar");
+        cancelBtn.setTextSize(14);
+        cancelBtn.setTypeface(null, Typeface.BOLD);
+        cancelBtn.setTextColor(cTextMuted);
+        cancelBtn.setPadding(dp(14), dp(10), dp(14), dp(10));
+        cancelBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dlg.dismiss();
+            }
+        });
+        btnRow.addView(cancelBtn);
+
+        TextView saveBtn = new TextView(this);
+        saveBtn.setText("Guardar");
+        saveBtn.setTextSize(14);
+        saveBtn.setTypeface(null, Typeface.BOLD);
+        saveBtn.setTextColor(Color.WHITE);
+        saveBtn.setPadding(dp(18), dp(10), dp(18), dp(10));
+        saveBtn.setBackground(roundRect(cPrimary, 18, 0, 0));
+        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sLp.leftMargin = dp(8);
+        saveBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String typed = input.getText().toString().trim();
+                if (typed.isEmpty()) {
+                    Toast.makeText(MainActivity.this, "Escribe un nombre o toca Restaurar original", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                applySongRename(song, typed);
+                dlg.dismiss();
+            }
+        });
+        btnRow.addView(saveBtn, sLp);
+        box.addView(btnRow);
+
+        if (song.isRenamed()) {
+            TextView restoreBtn = new TextView(this);
+            restoreBtn.setText("↺ Restaurar nombre original");
+            restoreBtn.setTextSize(13);
+            restoreBtn.setTypeface(null, Typeface.BOLD);
+            restoreBtn.setTextColor(cPrimary);
+            restoreBtn.setGravity(Gravity.CENTER);
+            restoreBtn.setPadding(dp(10), dp(10), dp(10), dp(6));
+            LinearLayout.LayoutParams rsLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rsLp.topMargin = dp(8);
+            restoreBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    applySongRename(song, null);
+                    dlg.dismiss();
+                }
+            });
+            box.addView(restoreBtn, rsLp);
+        }
+
+        dlg.setContentView(box);
+        Window dw = dlg.getWindow();
+        if (dw != null) {
+            dw.setBackgroundDrawableResource(android.R.color.transparent);
+            dw.setLayout(Math.min(dp(340), getResources().getDisplayMetrics().widthPixels - dp(32)),
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            dw.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        }
+        dlg.show();
+        input.requestFocus();
+    }
+
+    private void applySongRename(Song target, String newTitle) {
+        boolean restore = (newTitle == null || newTitle.trim().isEmpty()
+                || newTitle.trim().equals(target.originalTitle));
+        String finalTitle = restore ? target.originalTitle : newTitle.trim();
+
+        prefs.setCustomTitle(target.id, restore ? null : finalTitle);
+
+        Song canonical = songById.get(target.id);
+        if (canonical != null) canonical.title = finalTitle;
+        target.title = finalTitle;
+
+        // Reordena al instante si estás en orden A-Z (con orden natural para números)
+        if (prefs.getSortMode() == Prefs.SORT_NAME) {
+            java.util.Collections.sort(allSongs, new java.util.Comparator<Song>() {
+                @Override
+                public int compare(Song a, Song b) {
+                    return Song.compareNatural(a.title, b.title);
+                }
+            });
+        }
+
+        // Actualiza carpetas y cola activa sin cortar la música
+        folders = MusicScanner.groupByFolder(allSongs);
+        if (musicService != null) {
+            Song cur = musicService.getCurrentSong();
+            if (cur != null && cur.id == target.id) {
+                cur.title = finalTitle;
+            }
+            if (prefs.isOnlyMarked()) {
+                musicService.syncQueueWithoutInterrupt(getMarkedSongs());
+            } else {
+                musicService.syncQueueWithoutInterrupt(allSongs);
+            }
+        }
+
+        updateMiniPlayer();
+        updatePlayerDialogContent();
+        refreshCurrentView();
+        Toast.makeText(this, restore ? "Nombre original restaurado" : "Nombre guardado ✓", Toast.LENGTH_SHORT).show();
+    }
+
     // ---- Adaptador de Carpetas (estilo Files) ----
     private class FolderAdapter extends BaseAdapter {
         private final List<MusicScanner.FolderGroup> items;
@@ -1833,17 +2024,19 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 }
             });
 
-            // También permite marcar/desmarcar manteniendo presionada cualquier canción
-            if (!markedTabMode) {
-                row.setOnLongClickListener(new View.OnLongClickListener() {
-                    @Override
-                    public boolean onLongClick(View v) {
-                        v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+            // Pulsación larga: en Explorar marca/desmarca, en Marcadas renombra
+            row.setOnLongClickListener(new View.OnLongClickListener() {
+                @Override
+                public boolean onLongClick(View v) {
+                    v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+                    if (markedTabMode) {
+                        showRenameDialog(song);
+                    } else {
                         toggleMark(song.id);
-                        return true;
                     }
-                });
-            }
+                    return true;
+                }
+            });
 
             if (markedTabMode) {
                 // Botones rápidos ▲ ▼ para ordenar la cola de reproducción
@@ -1894,7 +2087,21 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 });
                 row.addView(removeBtn);
             } else {
-                // Casilla grande y confiable (52x52 dp) separada del borde del teléfono
+                // Botón rápido ✎ para renombrar la canción y ordenarla a tu gusto
+                TextView editBtn = makeIconTapButton("✎", 16, song.isRenamed() ? cPrimary : cTextMuted);
+                editBtn.setMinimumWidth(dp(38));
+                editBtn.setFocusable(false);
+                editBtn.setFocusableInTouchMode(false);
+                editBtn.setContentDescription("Renombrar canción");
+                editBtn.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        showRenameDialog(song);
+                    }
+                });
+                row.addView(editBtn, new LinearLayout.LayoutParams(dp(40), dp(48)));
+
+                // Casilla grande y confiable (48x52 dp) separada del borde del teléfono
                 TextView check = new TextView(MainActivity.this);
                 check.setText(marked ? "✓" : "");
                 check.setTextSize(17);
@@ -1911,7 +2118,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 checkTouch.setClickable(true);
                 checkTouch.setFocusable(false);
                 checkTouch.setFocusableInTouchMode(false);
-                checkTouch.setPadding(dp(6), dp(6), dp(12), dp(6));
+                checkTouch.setPadding(dp(4), dp(6), dp(12), dp(6));
                 checkTouch.addView(check, new FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER));
                 checkTouch.setOnClickListener(new View.OnClickListener() {
                     @Override
@@ -1920,7 +2127,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                         toggleMark(song.id);
                     }
                 });
-                row.addView(checkTouch, new LinearLayout.LayoutParams(dp(52), dp(52)));
+                row.addView(checkTouch, new LinearLayout.LayoutParams(dp(48), dp(52)));
             }
 
             return row;
