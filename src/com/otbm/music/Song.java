@@ -11,14 +11,15 @@ public class Song {
     public final String originalTitle;
     public String title;
     public final String artist;
-    public final String folder;
+    public String folder;
+    public String relPath;
     public final String path;
     public final Uri contentUri;
     public final long durationMs;
     public final long sizeBytes;
     public final long dateAdded;
 
-    public Song(long id, String title, String artist, String folder, String path,
+    public Song(long id, String title, String artist, String folder, String relPath, String path,
                 Uri contentUri, long durationMs, long sizeBytes, long dateAdded) {
         this.id = id;
         this.originalTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : "Sin título";
@@ -26,11 +27,20 @@ public class Song {
         this.artist = (artist != null && !artist.trim().isEmpty() && !"<unknown>".equalsIgnoreCase(artist.trim()))
                 ? artist.trim() : "Artista desconocido";
         this.folder = (folder != null && !folder.trim().isEmpty()) ? folder.trim() : "Audio";
+        this.relPath = normalizeRelPath(relPath);
         this.path = path != null ? path : "";
         this.contentUri = contentUri;
         this.durationMs = Math.max(0, durationMs);
         this.sizeBytes = Math.max(0, sizeBytes);
         this.dateAdded = dateAdded;
+    }
+
+    public static String normalizeRelPath(String raw) {
+        if (raw == null) return "";
+        String r = raw.trim().replace('\\', '/');
+        while (r.startsWith("/")) r = r.substring(1);
+        if (!r.isEmpty() && !r.endsWith("/")) r = r + "/";
+        return r;
     }
 
     public boolean isRenamed() {

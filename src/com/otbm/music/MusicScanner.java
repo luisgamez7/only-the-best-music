@@ -23,15 +23,33 @@ public class MusicScanner {
 
     public static class FolderGroup {
         public final String name;
+        public final String relPath;
         public final List<Song> songs = new ArrayList<>();
 
-        public FolderGroup(String name) {
+        public FolderGroup(String name, String relPath) {
             this.name = name;
+            this.relPath = Song.normalizeRelPath(relPath);
         }
+    }
+
+    public static boolean isSafeMoveDestination(String relPath) {
+        String r = Song.normalizeRelPath(relPath);
+        if (r.isEmpty()) return false;
+        String lower = r.toLowerCase(java.util.Locale.ROOT);
+        return lower.startsWith("music/")
+                || lower.startsWith("download/")
+                || lower.startsWith("podcasts/")
+                || lower.startsWith("audiobooks/")
+                || lower.startsWith("alarms/")
+                || lower.startsWith("notifications/")
+                || lower.startsWith("ringtones/")
+                || lower.startsWith("recordings/")
+                || lower.startsWith("documents/");
     }
 
     public static List<Song> scanAllSongs(Context context, int sortMode) {
         List<Song> result = new ArrayList<>();
+        Prefs prefs = new Prefs(context);
         ContentResolver resolver = context.getContentResolver();
         Uri collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
 
@@ -97,12 +115,15 @@ public class MusicScanner {
                 long dateAdded = dateCol >= 0 ? cursor.getLong(dateCol) : 0;
                 String path = dataCol >= 0 ? cursor.getString(dataCol) : "";
                 String relPath = relCol >= 0 ? cursor.getString(relCol) : null;
+                if (relPath == null || relPath.trim().isEmpty()) {
+                    relPath = deriveRelPathFromFullPath(path);
+                }
 
                 String folder = extractFolderName(path, relPath);
                 Uri contentUri = ContentUris.withAppendedId(collection, id);
 
-                Song song = new Song(id, title, artist, folder, path, contentUri, dur, size, dateAdded);
-                String customTitle = new Prefs(context).getCustomTitle(id);
+                Song song = new Song(id, title, artist, folder, relPath, path, contentUri, dur, size, dateAdded);
+                String customTitle = prefs.getCustomTitle(id);
                 if (customTitle != null && !customTitle.trim().isEmpty()) {
                     song.title = customTitle.trim();
                 }
@@ -125,6 +146,24 @@ public class MusicScanner {
         return result;
     }
 
+    private static String deriveRelPathFromFullPath(String fullPath) {
+        if (fullPath == null || fullPath.isEmpty()) return "";
+        String norm = fullPath.replace('\\', '/');
+        String marker = "/storage/emulated/0/";
+        int idx = norm.indexOf(marker);
+        String rel = idx >= 0 ? norm.substring(idx + marker.length()) : norm;
+        int lastSlash = rel.lastIndexOf('/');
+        return lastSlash >= 0 ? rel.substring(0, lastSlash + 1) : "";
+    }
+
+    public static String folderNameFromRelPath(String relPath) {
+        String r = Song.normalizeRelPath(relPath);
+        if (r.isEmpty()) return "Audio";
+        String cleaned = r.endsWith("/") ? r.substring(0, r.length() - 1) : r;
+        int slash = cleaned.lastIndexOf('/');
+        return slash >= 0 ? cleaned.substring(slash + 1) : cleaned;
+    }
+
     private static String extractFolderName(String fullPath, String relPath) {
         if (fullPath != null && !fullPath.isEmpty()) {
             File parent = new File(fullPath).getParentFile();
@@ -132,15 +171,7 @@ public class MusicScanner {
                 return parent.getName();
             }
         }
-        if (relPath != null && !relPath.isEmpty()) {
-            String cleaned = relPath;
-            while (cleaned.endsWith("/")) {
-                cleaned = cleaned.substring(0, cleaned.length() - 1);
-            }
-            int slash = cleaned.lastIndexOf('/');
-            return slash >= 0 ? cleaned.substring(slash + 1) : cleaned;
-        }
-        return "Audio";
+        return folderNameFromRelPath(relPath);
     }
 
     public static List<FolderGroup> groupByFolder(List<Song> songs) {
@@ -149,7 +180,7 @@ public class MusicScanner {
             String key = s.folder;
             FolderGroup g = map.get(key);
             if (g == null) {
-                g = new FolderGroup(key);
+                g = new FolderGroup(key, s.relPath);
                 map.put(key, g);
             }
             g.songs.add(s);

@@ -3,7 +3,9 @@ package com.otbm.music;
 import android.Manifest;
 import android.app.Activity;
 import android.app.Dialog;
+import android.app.PendingIntent;
 import android.content.ComponentName;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
@@ -11,13 +13,16 @@ import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.MediaScannerConnection;
 import android.media.audiofx.Equalizer;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.text.Editable;
 import android.text.TextUtils;
@@ -39,23 +44,29 @@ import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.io.File;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Only The Best Music — Interfaz rápida estilo Google Files con:
  * - Explorador de canciones y carpetas locales (igual de limpio que Files).
  * - Casillas ✓ para marcar exactamente qué canciones reproducir (como VLC / Windows Media Player).
- * - Pestaña "Marcadas" para ver, reordenar y reproducir solo tu selección.
+ * - Pestaña "Marcadas" para ver, reordenar, mover, eliminar y reproducir solo tu selección.
  * - Ecualizador gráfico real con bandas verticales, modos rápidos y refuerzo de graves.
+ * - Renombrar, ocultar o eliminar del teléfono y mover archivos entre carpetas.
  * - Modo claro (como Files) u oscuro con un toque.
  */
 public class MainActivity extends Activity implements MusicService.PlaybackListener {
 
     private static final int REQ_STORAGE = 200;
+    private static final int REQ_DELETE_FILES = 301;
+    private static final int REQ_MOVE_FILES = 302;
     private static final int TAB_EXPLORE = 0;
     private static final int TAB_MARKED = 1;
     private static final int TAB_EQ = 2;
@@ -67,10 +78,16 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     private MusicService musicService;
     private boolean serviceBound = false;
 
+    private List<Song> rawDeviceSongs = new ArrayList<>();
     private List<Song> allSongs = new ArrayList<>();
     private Map<Long, Song> songById = new HashMap<>();
     private List<MusicScanner.FolderGroup> folders = new ArrayList<>();
     private List<Long> markedIds = new ArrayList<>();
+    private List<Long> hiddenIds = new ArrayList<>();
+
+    private List<Song> pendingDeleteSongs = new ArrayList<>();
+    private List<Song> pendingMoveSongs = new ArrayList<>();
+    private String pendingMoveDestRelPath = "";
 
     private int activeTab = TAB_EXPLORE;
     private boolean showFoldersMode = false;
@@ -160,6 +177,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         super.onCreate(savedInstanceState);
         prefs = new Prefs(this);
         markedIds = prefs.loadMarkedIds();
+        hiddenIds = prefs.loadHiddenIds();
         applyPalette();
 
         Intent serviceIntent = new Intent(this, MusicService.class);
@@ -168,6 +186,36 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
 
         buildShell();
         checkPermissionsAndLoad();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_DELETE_FILES) {
+            List<Song> targets = new ArrayList<>(pendingDeleteSongs);
+            pendingDeleteSongs.clear();
+            if (resultCode == RESULT_OK && !targets.isEmpty()) {
+                removeSongsFromMemoryAndQueue(targets);
+                Toast.makeText(this,
+                        targets.size() == 1
+                                ? "Canción eliminada del teléfono"
+                                : targets.size() + " canciones eliminadas del teléfono",
+                        Toast.LENGTH_SHORT).show();
+                loadSongsFromDevice();
+            } else {
+                Toast.makeText(this, "Eliminación cancelada", Toast.LENGTH_SHORT).show();
+            }
+        } else if (requestCode == REQ_MOVE_FILES) {
+            List<Song> targets = new ArrayList<>(pendingMoveSongs);
+            String dest = pendingMoveDestRelPath;
+            pendingMoveSongs.clear();
+            pendingMoveDestRelPath = "";
+            if (resultCode == RESULT_OK && !targets.isEmpty() && !dest.isEmpty()) {
+                executeMoveNow(targets, dest);
+            } else {
+                Toast.makeText(this, "Movimiento cancelado", Toast.LENGTH_SHORT).show();
+            }
+        }
     }
 
     @Override
@@ -661,34 +709,57 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             @Override
             public void run() {
                 final List<Song> scanned = MusicScanner.scanAllSongs(MainActivity.this, prefs.getSortMode());
-                final List<MusicScanner.FolderGroup> grouped = MusicScanner.groupByFolder(scanned);
-                final Map<Long, Song> byId = new HashMap<>();
-                for (Song s : scanned) byId.put(s.id, s);
 
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
-                        allSongs = scanned;
-                        folders = grouped;
-                        songById = byId;
+                        rawDeviceSongs = scanned;
+                        Set<Long> deviceIds = new HashSet<>();
+                        for (Song s : scanned) deviceIds.add(s.id);
 
-                        // Conserva solo las marcas de canciones que siguen existiendo en el teléfono
-                        List<Long> validMarked = new ArrayList<>();
-                        for (Long id : markedIds) {
-                            if (songById.containsKey(id)) validMarked.add(id);
+                        // Conserva solo IDs ocultos que siguen existiendo en el teléfono
+                        List<Long> validHidden = new ArrayList<>();
+                        for (Long id : hiddenIds) {
+                            if (deviceIds.contains(id)) validHidden.add(id);
                         }
-                        if (validMarked.size() != markedIds.size()) {
-                            markedIds = validMarked;
-                            prefs.saveMarkedIds(markedIds);
+                        if (validHidden.size() != hiddenIds.size()) {
+                            hiddenIds = validHidden;
+                            prefs.saveHiddenIds(hiddenIds);
                         }
 
-                        updateBottomNavStyles();
-                        refreshCurrentView();
-                        updateMiniPlayer();
+                        rebuildVisibleSongs();
                     }
                 });
             }
         }).start();
+    }
+
+    private void rebuildVisibleSongs() {
+        List<Song> visible = new ArrayList<>();
+        Map<Long, Song> byId = new HashMap<>();
+        for (Song s : rawDeviceSongs) {
+            if (!hiddenIds.contains(Long.valueOf(s.id))) {
+                visible.add(s);
+                byId.put(s.id, s);
+            }
+        }
+        allSongs = visible;
+        songById = byId;
+        folders = MusicScanner.groupByFolder(visible);
+
+        // Conserva solo marcas de canciones visibles
+        List<Long> validMarked = new ArrayList<>();
+        for (Long id : markedIds) {
+            if (songById.containsKey(id)) validMarked.add(id);
+        }
+        if (validMarked.size() != markedIds.size()) {
+            markedIds = validMarked;
+            prefs.saveMarkedIds(markedIds);
+        }
+
+        updateBottomNavStyles();
+        refreshCurrentView();
+        updateMiniPlayer();
     }
 
     // ---- Lógica de marcar canciones (como VLC / Windows Media Player) ----
@@ -916,7 +987,25 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             }
         });
         modeRow.addView(exploreChipMarked, cmLp);
-        page.addView(modeRow);
+
+        if (!hiddenIds.isEmpty()) {
+            TextView chipHidden = makeFilterChip("Ocultas (" + hiddenIds.size() + ")", false);
+            LinearLayout.LayoutParams chLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            chLp.leftMargin = dp(8);
+            chipHidden.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showHiddenSongsDialog();
+                }
+            });
+            modeRow.addView(chipHidden, chLp);
+        }
+
+        HorizontalScrollView chipScroll = new HorizontalScrollView(this);
+        chipScroll.setHorizontalScrollBarEnabled(false);
+        chipScroll.addView(modeRow);
+        page.addView(chipScroll);
 
         // Cabecera si estamos dentro de una carpeta específica
         final List<Song> currentSongList = getDisplayedExploreSongs();
@@ -1153,6 +1242,50 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             });
             btns.addView(clearBtn, clLp);
             header.addView(btns);
+
+            // Fila rápida para mover o eliminar varias canciones marcadas a la vez
+            LinearLayout batchRow = new LinearLayout(this);
+            batchRow.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            brLp.topMargin = dp(8);
+
+            TextView moveBatchBtn = new TextView(this);
+            moveBatchBtn.setText("📁 Mover a carpeta");
+            moveBatchBtn.setGravity(Gravity.CENTER);
+            moveBatchBtn.setTextColor(cPrimary);
+            moveBatchBtn.setTextSize(13);
+            moveBatchBtn.setTypeface(null, Typeface.BOLD);
+            moveBatchBtn.setPadding(dp(12), dp(10), dp(12), dp(10));
+            moveBatchBtn.setBackground(roundRect(cPrimarySoft, 18, 0, 0));
+            moveBatchBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showMoveDialog(new ArrayList<>(markedSongs));
+                }
+            });
+            batchRow.addView(moveBatchBtn, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView deleteBatchBtn = new TextView(this);
+            deleteBatchBtn.setText("🗑 Eliminar");
+            deleteBatchBtn.setGravity(Gravity.CENTER);
+            deleteBatchBtn.setTextColor(Color.parseColor("#D93025"));
+            deleteBatchBtn.setTextSize(13);
+            deleteBatchBtn.setTypeface(null, Typeface.BOLD);
+            deleteBatchBtn.setPadding(dp(12), dp(10), dp(12), dp(10));
+            deleteBatchBtn.setBackground(roundRect(prefs.isDarkTheme() ? Color.parseColor("#3B1D1B") : Color.parseColor("#FCE8E6"), 18, 0, 0));
+            LinearLayout.LayoutParams dbLp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            dbLp.leftMargin = dp(8);
+            deleteBatchBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showDeleteDialog(new ArrayList<>(markedSongs));
+                }
+            });
+            batchRow.addView(deleteBatchBtn, dbLp);
+            header.addView(batchRow, brLp);
         }
 
         page.addView(header);
@@ -1626,8 +1759,9 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView dlgRenameBtn = new TextView(this);
-        dlgRenameBtn.setText("✎");
-        dlgRenameBtn.setTextSize(20);
+        dlgRenameBtn.setText("⋮");
+        dlgRenameBtn.setTextSize(22);
+        dlgRenameBtn.setTypeface(null, Typeface.BOLD);
         dlgRenameBtn.setTextColor(cPrimary);
         dlgRenameBtn.setGravity(Gravity.CENTER);
         dlgRenameBtn.setBackground(roundRect(cPrimarySoft, 18, 0, 0));
@@ -1637,7 +1771,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             @Override
             public void onClick(View v) {
                 if (musicService != null && musicService.getCurrentSong() != null) {
-                    showRenameDialog(musicService.getCurrentSong());
+                    showSongActionsDialog(musicService.getCurrentSong());
                 }
             }
         });
@@ -2063,6 +2197,627 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         Toast.makeText(this, restore ? "Nombre original restaurado" : "Nombre guardado ✓", Toast.LENGTH_SHORT).show();
     }
 
+    // ---- Menú de opciones estilo Google Files (⋮) para cada canción ----
+    private void showSongActionsDialog(final Song song) {
+        if (song == null) return;
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(18), dp(18), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView heading = new TextView(this);
+        heading.setText(song.title);
+        heading.setTextSize(16);
+        heading.setTypeface(null, Typeface.BOLD);
+        heading.setTextColor(cText);
+        heading.setMaxLines(2);
+        heading.setEllipsize(TextUtils.TruncateAt.END);
+        box.addView(heading);
+
+        TextView sub = new TextView(this);
+        sub.setText(song.folder + " · " + song.getFormattedDuration() + " · " + song.getFormattedSize());
+        sub.setTextSize(12);
+        sub.setTextColor(cTextMuted);
+        sub.setPadding(0, dp(3), 0, dp(12));
+        box.addView(sub);
+
+        box.addView(makeMenuRow(isMarked(song.id) ? "✓  Quitar marca" : "✓  Marcar para reproducir", cPrimary, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dlg.dismiss();
+                toggleMark(song.id);
+            }
+        }));
+
+        box.addView(makeMenuRow("✎  Renombrar canción", cText, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dlg.dismiss();
+                showRenameDialog(song);
+            }
+        }));
+
+        box.addView(makeMenuRow("📁  Mover a otra carpeta", cText, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dlg.dismiss();
+                List<Song> one = new ArrayList<>();
+                one.add(song);
+                showMoveDialog(one);
+            }
+        }));
+
+        box.addView(makeMenuRow("🗑  Eliminar", Color.parseColor("#D93025"), new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dlg.dismiss();
+                List<Song> one = new ArrayList<>();
+                one.add(song);
+                showDeleteDialog(one);
+            }
+        }));
+
+        TextView cancel = new TextView(this);
+        cancel.setText("Cerrar");
+        cancel.setGravity(Gravity.CENTER);
+        cancel.setTextSize(14);
+        cancel.setTypeface(null, Typeface.BOLD);
+        cancel.setTextColor(cTextMuted);
+        cancel.setPadding(dp(12), dp(12), dp(12), dp(6));
+        cancel.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dlg.dismiss();
+            }
+        });
+        box.addView(cancel);
+
+        showRoundedDialog(dlg, box);
+    }
+
+    private TextView makeMenuRow(String text, int color, View.OnClickListener listener) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(15);
+        tv.setTypeface(null, Typeface.BOLD);
+        tv.setTextColor(color);
+        tv.setPadding(dp(14), dp(13), dp(14), dp(13));
+        tv.setBackground(roundRect(cSurfaceAlt, 12, 0, 0));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(8);
+        tv.setLayoutParams(lp);
+        tv.setOnClickListener(listener);
+        return tv;
+    }
+
+    private void showRoundedDialog(Dialog dlg, View content) {
+        dlg.setContentView(content);
+        Window dw = dlg.getWindow();
+        if (dw != null) {
+            dw.setBackgroundDrawableResource(android.R.color.transparent);
+            dw.setLayout(Math.min(dp(348), getResources().getDisplayMetrics().widthPixels - dp(28)),
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        dlg.show();
+    }
+
+    // ---- Eliminar: ocultar del reproductor (reversible) O borrar del teléfono ----
+    private void showDeleteDialog(final List<Song> targets) {
+        if (targets == null || targets.isEmpty()) return;
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(20), dp(20), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView heading = new TextView(this);
+        heading.setText(targets.size() == 1 ? "¿Qué deseas hacer?" : "Eliminar " + targets.size() + " canciones");
+        heading.setTextSize(18);
+        heading.setTypeface(null, Typeface.BOLD);
+        heading.setTextColor(cText);
+        box.addView(heading);
+
+        TextView desc = new TextView(this);
+        desc.setText(targets.size() == 1
+                ? "«" + targets.get(0).title + "»\n\nPuedes solo quitarla de este reproductor (tu archivo queda seguro en Files) o eliminarla por completo del teléfono."
+                : "Puedes solo ocultarlas de este reproductor (tus archivos quedan seguros en Files) o eliminarlas por completo del teléfono.");
+        desc.setTextSize(13);
+        desc.setTextColor(cTextMuted);
+        desc.setLineSpacing(dp(2), 1f);
+        desc.setPadding(0, dp(8), 0, dp(16));
+        box.addView(desc);
+
+        box.addView(makeMenuRow("👁  Solo quitar del reproductor (seguro)", cPrimary, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dlg.dismiss();
+                hideSongsLocally(targets);
+            }
+        }));
+
+        box.addView(makeMenuRow("🗑  Eliminar del teléfono (también de Files)", Color.parseColor("#D93025"), new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dlg.dismiss();
+                requestDeleteFromDevice(targets);
+            }
+        }));
+
+        TextView cancel = new TextView(this);
+        cancel.setText("Cancelar");
+        cancel.setGravity(Gravity.CENTER);
+        cancel.setTextSize(14);
+        cancel.setTypeface(null, Typeface.BOLD);
+        cancel.setTextColor(cTextMuted);
+        cancel.setPadding(dp(12), dp(10), dp(12), dp(6));
+        cancel.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dlg.dismiss();
+            }
+        });
+        box.addView(cancel);
+
+        showRoundedDialog(dlg, box);
+    }
+
+    private void hideSongsLocally(List<Song> targets) {
+        for (Song s : targets) {
+            Long idObj = Long.valueOf(s.id);
+            if (!hiddenIds.contains(idObj)) hiddenIds.add(idObj);
+        }
+        prefs.saveHiddenIds(hiddenIds);
+        removeSongsFromMemoryAndQueue(targets);
+        rebuildVisibleSongs();
+        Toast.makeText(this,
+                targets.size() == 1
+                        ? "Quitada del reproductor (sigue en Files)"
+                        : targets.size() + " quitadas del reproductor (siguen en Files)",
+                Toast.LENGTH_SHORT).show();
+    }
+
+    private void requestDeleteFromDevice(List<Song> targets) {
+        if (targets.isEmpty()) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                List<Uri> uris = new ArrayList<>();
+                for (Song s : targets) uris.add(s.contentUri);
+                pendingDeleteSongs = new ArrayList<>(targets);
+                PendingIntent pi = MediaStore.createDeleteRequest(getContentResolver(), uris);
+                startIntentSenderForResult(pi.getIntentSender(), REQ_DELETE_FILES, null, 0, 0, 0);
+            } catch (Exception e) {
+                pendingDeleteSongs.clear();
+                Toast.makeText(this, "No se pudo pedir permiso para borrar: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        } else {
+            int deleted = 0;
+            List<Song> done = new ArrayList<>();
+            for (Song s : targets) {
+                try {
+                    int n = getContentResolver().delete(s.contentUri, null, null);
+                    if (n > 0) {
+                        deleted++;
+                        done.add(s);
+                    }
+                } catch (Exception ignored) {}
+            }
+            if (!done.isEmpty()) {
+                removeSongsFromMemoryAndQueue(done);
+                loadSongsFromDevice();
+            }
+            Toast.makeText(this,
+                    deleted > 0 ? deleted + " eliminadas del teléfono" : "No se pudieron eliminar",
+                    Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void removeSongsFromMemoryAndQueue(List<Song> removed) {
+        Set<Long> remIds = new HashSet<>();
+        for (Song s : removed) {
+            remIds.add(s.id);
+            markedIds.remove(Long.valueOf(s.id));
+        }
+        prefs.saveMarkedIds(markedIds);
+
+        List<Song> remaining = new ArrayList<>();
+        for (Song s : allSongs) {
+            if (!remIds.contains(s.id)) remaining.add(s);
+        }
+        allSongs = remaining;
+
+        if (musicService != null) {
+            Song cur = musicService.getCurrentSong();
+            List<Song> newQueue = buildEffectiveQueue();
+            if (cur != null && remIds.contains(cur.id)) {
+                if (newQueue.isEmpty()) {
+                    musicService.stopAndHideNotification();
+                    if (playerDialog != null && playerDialog.isShowing()) playerDialog.dismiss();
+                } else {
+                    musicService.playQueue(newQueue, 0);
+                }
+            } else {
+                musicService.syncQueueWithoutInterrupt(newQueue);
+            }
+        }
+    }
+
+    // ---- Ver y restaurar canciones ocultas ----
+    private void showHiddenSongsDialog() {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(18), dp(18), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView heading = new TextView(this);
+        heading.setText("Canciones ocultas (" + hiddenIds.size() + ")");
+        heading.setTextSize(18);
+        heading.setTypeface(null, Typeface.BOLD);
+        heading.setTextColor(cText);
+        box.addView(heading);
+
+        TextView desc = new TextView(this);
+        desc.setText("Siguen guardadas en Files. Toca una para volver a mostrarla en el reproductor.");
+        desc.setTextSize(12);
+        desc.setTextColor(cTextMuted);
+        desc.setPadding(0, dp(4), 0, dp(10));
+        box.addView(desc);
+
+        ScrollView sc = new ScrollView(this);
+        LinearLayout listBox = new LinearLayout(this);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+
+        for (final Song s : rawDeviceSongs) {
+            if (!hiddenIds.contains(Long.valueOf(s.id))) continue;
+            TextView row = makeMenuRow("↺  " + s.title, cText, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    hiddenIds.remove(Long.valueOf(s.id));
+                    prefs.saveHiddenIds(hiddenIds);
+                    rebuildVisibleSongs();
+                    dlg.dismiss();
+                    if (!hiddenIds.isEmpty()) showHiddenSongsDialog();
+                }
+            });
+            row.setTextSize(14);
+            listBox.addView(row);
+        }
+        sc.addView(listBox);
+        box.addView(sc, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(240)));
+
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        footer.setPadding(0, dp(10), 0, 0);
+
+        TextView restoreAll = new TextView(this);
+        restoreAll.setText("Mostrar todas");
+        restoreAll.setGravity(Gravity.CENTER);
+        restoreAll.setTextColor(Color.WHITE);
+        restoreAll.setTextSize(13);
+        restoreAll.setTypeface(null, Typeface.BOLD);
+        restoreAll.setPadding(dp(12), dp(10), dp(12), dp(10));
+        restoreAll.setBackground(roundRect(cPrimary, 16, 0, 0));
+        restoreAll.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                hiddenIds.clear();
+                prefs.saveHiddenIds(hiddenIds);
+                rebuildVisibleSongs();
+                dlg.dismiss();
+                Toast.makeText(MainActivity.this, "Todas las canciones visibles de nuevo", Toast.LENGTH_SHORT).show();
+            }
+        });
+        footer.addView(restoreAll, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView close = new TextView(this);
+        close.setText("Cerrar");
+        close.setGravity(Gravity.CENTER);
+        close.setTextColor(cTextMuted);
+        close.setTextSize(13);
+        close.setTypeface(null, Typeface.BOLD);
+        close.setPadding(dp(14), dp(10), dp(14), dp(10));
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dlg.dismiss();
+            }
+        });
+        footer.addView(close);
+        box.addView(footer);
+
+        showRoundedDialog(dlg, box);
+    }
+
+    // ---- Mover canciones reales entre carpetas (y crear carpeta nueva) ----
+    private void showMoveDialog(final List<Song> targets) {
+        if (targets == null || targets.isEmpty()) return;
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(18), dp(18), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView heading = new TextView(this);
+        heading.setText(targets.size() == 1 ? "Mover canción a…" : "Mover " + targets.size() + " canciones a…");
+        heading.setTextSize(18);
+        heading.setTypeface(null, Typeface.BOLD);
+        heading.setTextColor(cText);
+        box.addView(heading);
+
+        TextView desc = new TextView(this);
+        desc.setText("Elige la carpeta destino (el archivo real también se mueve en Files).");
+        desc.setTextSize(12);
+        desc.setTextColor(cTextMuted);
+        desc.setPadding(0, dp(4), 0, dp(10));
+        box.addView(desc);
+
+        // Construye lista de carpetas válidas sin duplicados
+        Map<String, String> destMap = new java.util.LinkedHashMap<>();
+        destMap.put("Music/", "Music");
+        destMap.put("Download/", "Download");
+        for (MusicScanner.FolderGroup g : folders) {
+            if (MusicScanner.isSafeMoveDestination(g.relPath)) {
+                destMap.put(g.relPath, g.name + "  (" + g.relPath.substring(0, g.relPath.length() - 1) + ")");
+            }
+        }
+
+        ScrollView sc = new ScrollView(this);
+        LinearLayout listBox = new LinearLayout(this);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+
+        // Botón para crear una carpeta nueva dentro de Music/
+        TextView newFolderBtn = makeMenuRow("＋  Crear nueva carpeta (en Music)", cPrimary, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dlg.dismiss();
+                showCreateFolderDialog(targets);
+            }
+        });
+        newFolderBtn.setBackground(roundRect(cPrimarySoft, 12, 0, 0));
+        listBox.addView(newFolderBtn);
+
+        String singleCurrentRel = (targets.size() == 1) ? targets.get(0).relPath : "";
+        for (Map.Entry<String, String> e : destMap.entrySet()) {
+            final String destRel = e.getKey();
+            final boolean isSame = !singleCurrentRel.isEmpty() && singleCurrentRel.equalsIgnoreCase(destRel);
+            TextView row = makeMenuRow(
+                    "📁  " + e.getValue() + (isSame ? "  (actual)" : ""),
+                    isSame ? cTextMuted : cText,
+                    new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            if (isSame) {
+                                Toast.makeText(MainActivity.this, "Ya está en esa carpeta", Toast.LENGTH_SHORT).show();
+                                return;
+                            }
+                            dlg.dismiss();
+                            requestMoveToFolder(targets, destRel);
+                        }
+                    });
+            row.setTextSize(14);
+            listBox.addView(row);
+        }
+        sc.addView(listBox);
+        box.addView(sc, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(280)));
+
+        TextView cancel = new TextView(this);
+        cancel.setText("Cancelar");
+        cancel.setGravity(Gravity.CENTER);
+        cancel.setTextSize(14);
+        cancel.setTypeface(null, Typeface.BOLD);
+        cancel.setTextColor(cTextMuted);
+        cancel.setPadding(dp(12), dp(10), dp(12), dp(4));
+        cancel.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dlg.dismiss();
+            }
+        });
+        box.addView(cancel);
+
+        showRoundedDialog(dlg, box);
+    }
+
+    private void showCreateFolderDialog(final List<Song> targets) {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(20), dp(20), dp(16));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView heading = new TextView(this);
+        heading.setText("Nueva carpeta de música");
+        heading.setTextSize(18);
+        heading.setTypeface(null, Typeface.BOLD);
+        heading.setTextColor(cText);
+        box.addView(heading);
+
+        TextView tip = new TextView(this);
+        tip.setText("Se creará dentro de Music/ (también la verás en Files).");
+        tip.setTextSize(12);
+        tip.setTextColor(cTextMuted);
+        tip.setPadding(0, dp(4), 0, dp(10));
+        box.addView(tip);
+
+        final EditText input = new EditText(this);
+        input.setHint("Ej. Salsa, Baladas, Favoritas");
+        input.setSingleLine(true);
+        input.setTextSize(15);
+        input.setTextColor(cText);
+        input.setHintTextColor(cTextMuted);
+        input.setPadding(dp(12), dp(10), dp(12), dp(10));
+        input.setBackground(roundRect(cSurfaceAlt, 12, cBorder, dp(1)));
+        box.addView(input, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        btnRow.setPadding(0, dp(14), 0, 0);
+
+        TextView cancel = new TextView(this);
+        cancel.setText("Cancelar");
+        cancel.setTextSize(14);
+        cancel.setTypeface(null, Typeface.BOLD);
+        cancel.setTextColor(cTextMuted);
+        cancel.setPadding(dp(14), dp(10), dp(14), dp(10));
+        cancel.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); }
+        });
+        btnRow.addView(cancel);
+
+        TextView createBtn = new TextView(this);
+        createBtn.setText("Crear y mover");
+        createBtn.setTextSize(14);
+        createBtn.setTypeface(null, Typeface.BOLD);
+        createBtn.setTextColor(Color.WHITE);
+        createBtn.setPadding(dp(16), dp(10), dp(16), dp(10));
+        createBtn.setBackground(roundRect(cPrimary, 18, 0, 0));
+        createBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String clean = input.getText().toString().trim()
+                        .replaceAll("[\\\\/:*?\"<>|]", " ").trim();
+                if (clean.isEmpty()) {
+                    Toast.makeText(MainActivity.this, "Escribe un nombre válido para la carpeta", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                String destRel = "Music/" + clean + "/";
+                dlg.dismiss();
+                requestMoveToFolder(targets, destRel);
+            }
+        });
+        btnRow.addView(createBtn);
+        box.addView(btnRow);
+
+        dlg.setContentView(box);
+        Window dw = dlg.getWindow();
+        if (dw != null) {
+            dw.setBackgroundDrawableResource(android.R.color.transparent);
+            dw.setLayout(Math.min(dp(340), getResources().getDisplayMetrics().widthPixels - dp(32)),
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            dw.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        }
+        dlg.show();
+        input.requestFocus();
+    }
+
+    private void requestMoveToFolder(List<Song> targets, String destRelPath) {
+        if (targets.isEmpty()) return;
+        String normDest = Song.normalizeRelPath(destRelPath);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                List<Uri> uris = new ArrayList<>();
+                for (Song s : targets) uris.add(s.contentUri);
+                pendingMoveSongs = new ArrayList<>(targets);
+                pendingMoveDestRelPath = normDest;
+                PendingIntent pi = MediaStore.createWriteRequest(getContentResolver(), uris);
+                startIntentSenderForResult(pi.getIntentSender(), REQ_MOVE_FILES, null, 0, 0, 0);
+            } catch (Exception e) {
+                pendingMoveSongs.clear();
+                pendingMoveDestRelPath = "";
+                Toast.makeText(this, "No se pudo pedir permiso para mover: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        } else {
+            executeMoveNow(targets, normDest);
+        }
+    }
+
+    private void executeMoveNow(List<Song> targets, String destRelPath) {
+        final String normDest = Song.normalizeRelPath(destRelPath);
+        final String newFolderName = MusicScanner.folderNameFromRelPath(normDest);
+        int moved = 0;
+        int failed = 0;
+
+        for (Song s : targets) {
+            boolean ok = false;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                try {
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.MediaColumns.RELATIVE_PATH, normDest);
+                    int updated = getContentResolver().update(s.contentUri, values, null, null);
+                    ok = updated > 0;
+                } catch (Exception ignored) {
+                    ok = false;
+                }
+            } else {
+                try {
+                    if (!s.path.isEmpty()) {
+                        File src = new File(s.path);
+                        File destDir = new File(Environment.getExternalStorageDirectory(), normDest);
+                        if (!destDir.exists()) destDir.mkdirs();
+                        File dst = new File(destDir, src.getName());
+                        if (src.exists() && src.renameTo(dst)) {
+                            MediaScannerConnection.scanFile(this,
+                                    new String[]{src.getAbsolutePath(), dst.getAbsolutePath()}, null, null);
+                            ok = true;
+                        }
+                    }
+                } catch (Exception ignored) {
+                    ok = false;
+                }
+            }
+
+            if (ok) {
+                moved++;
+                s.relPath = normDest;
+                s.folder = newFolderName;
+                Song canonical = songById.get(s.id);
+                if (canonical != null) {
+                    canonical.relPath = normDest;
+                    canonical.folder = newFolderName;
+                }
+            } else {
+                failed++;
+            }
+        }
+
+        if (moved > 0) {
+            if (musicService != null) {
+                Song cur = musicService.getCurrentSong();
+                if (cur != null) {
+                    Song c = songById.get(cur.id);
+                    if (c != null) {
+                        cur.folder = c.folder;
+                        cur.relPath = c.relPath;
+                    }
+                }
+            }
+            loadSongsFromDevice();
+        }
+
+        if (failed == 0) {
+            Toast.makeText(this,
+                    moved == 1
+                            ? "Movida a «" + newFolderName + "» ✓"
+                            : moved + " canciones movidas a «" + newFolderName + "» ✓",
+                    Toast.LENGTH_SHORT).show();
+        } else if (moved > 0) {
+            Toast.makeText(this,
+                    moved + " movidas · " + failed + " no se pudieron mover (carpeta protegida).",
+                    Toast.LENGTH_LONG).show();
+        } else {
+            Toast.makeText(this,
+                    "No se pudo mover (el archivo puede estar en una carpeta protegida del sistema).",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
     // ---- Adaptador de Carpetas (estilo Files) ----
     private class FolderAdapter extends BaseAdapter {
         private final List<MusicScanner.FolderGroup> items;
@@ -2307,13 +3062,13 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 }
             });
 
-            // Pulsación larga: en Explorar marca/desmarca, en Marcadas renombra
+            // Pulsación larga: en Explorar marca/desmarca, en Marcadas abre el menú completo
             row.setOnLongClickListener(new View.OnLongClickListener() {
                 @Override
                 public boolean onLongClick(View v) {
                     v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
                     if (markedTabMode) {
-                        showRenameDialog(song);
+                        showSongActionsDialog(song);
                     } else {
                         toggleMark(song.id);
                     }
@@ -2370,19 +3125,20 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 });
                 row.addView(removeBtn);
             } else {
-                // Botón rápido ✎ para renombrar la canción y ordenarla a tu gusto
-                TextView editBtn = makeIconTapButton("✎", 16, song.isRenamed() ? cPrimary : cTextMuted);
-                editBtn.setMinimumWidth(dp(38));
-                editBtn.setFocusable(false);
-                editBtn.setFocusableInTouchMode(false);
-                editBtn.setContentDescription("Renombrar canción");
-                editBtn.setOnClickListener(new View.OnClickListener() {
+                // Botón ⋮ estilo Files (Renombrar, Mover a carpeta, Eliminar, Marcar)
+                TextView moreBtn = makeIconTapButton("⋮", 20, song.isRenamed() ? cPrimary : cTextMuted);
+                moreBtn.setTypeface(null, Typeface.BOLD);
+                moreBtn.setMinimumWidth(dp(38));
+                moreBtn.setFocusable(false);
+                moreBtn.setFocusableInTouchMode(false);
+                moreBtn.setContentDescription("Más opciones");
+                moreBtn.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        showRenameDialog(song);
+                        showSongActionsDialog(song);
                     }
                 });
-                row.addView(editBtn, new LinearLayout.LayoutParams(dp(40), dp(48)));
+                row.addView(moreBtn, new LinearLayout.LayoutParams(dp(40), dp(48)));
 
                 // Casilla grande y confiable (48x52 dp) separada del borde del teléfono
                 TextView check = new TextView(MainActivity.this);

@@ -161,4 +161,26 @@ public class Prefs {
             titlesSp.edit().putString(key, newTitle.trim()).apply();
         }
     }
+
+    public List<Long> loadHiddenIds() {
+        List<Long> list = new ArrayList<>();
+        String raw = sp.getString("hidden_ids", "");
+        if (raw == null || raw.isEmpty()) return list;
+        for (String p : raw.split(",")) {
+            try {
+                long id = Long.parseLong(p.trim());
+                if (!list.contains(id)) list.add(id);
+            } catch (NumberFormatException ignored) {}
+        }
+        return list;
+    }
+
+    public void saveHiddenIds(List<Long> ids) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < ids.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(ids.get(i));
+        }
+        sp.edit().putString("hidden_ids", sb.toString()).apply();
+    }
 }
