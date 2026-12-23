@@ -1,0 +1,148 @@
+package com.otbm.music;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Guarda de forma local (sin internet) tus canciones marcadas,
+ * el modo de reproducción, el tema y los ajustes del ecualizador.
+ */
+public class Prefs {
+    private static final String PREF_NAME = "otbm_prefs_v1";
+    private static final String KEY_MARKED_IDS = "marked_ids";
+    private static final String KEY_ONLY_MARKED = "only_marked";
+    private static final String KEY_REPEAT_MODE = "repeat_mode"; // 0=OFF, 1=ALL, 2=ONE
+    private static final String KEY_SHUFFLE = "shuffle";
+    private static final String KEY_DARK_THEME = "dark_theme";
+    private static final String KEY_EQ_ENABLED = "eq_enabled";
+    private static final String KEY_EQ_PRESET = "eq_preset";
+    private static final String KEY_EQ_BANDS = "eq_bands";
+    private static final String KEY_BASS_BOOST = "bass_boost";
+    private static final String KEY_SORT_MODE = "sort_mode"; // 0=A-Z, 1=Recientes
+
+    public static final int REPEAT_OFF = 0;
+    public static final int REPEAT_ALL = 1;
+    public static final int REPEAT_ONE = 2;
+
+    public static final int SORT_NAME = 0;
+    public static final int SORT_RECENT = 1;
+
+    private final SharedPreferences sp;
+
+    public Prefs(Context context) {
+        this.sp = context.getApplicationContext().getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+    }
+
+    public List<Long> loadMarkedIds() {
+        List<Long> list = new ArrayList<>();
+        String raw = sp.getString(KEY_MARKED_IDS, "");
+        if (raw == null || raw.isEmpty()) return list;
+        String[] parts = raw.split(",");
+        for (String p : parts) {
+            try {
+                long id = Long.parseLong(p.trim());
+                if (!list.contains(id)) list.add(id);
+            } catch (NumberFormatException ignored) {}
+        }
+        return list;
+    }
+
+    public void saveMarkedIds(List<Long> ids) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < ids.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(ids.get(i));
+        }
+        sp.edit().putString(KEY_MARKED_IDS, sb.toString()).apply();
+    }
+
+    public boolean isOnlyMarked() {
+        return sp.getBoolean(KEY_ONLY_MARKED, true);
+    }
+
+    public void setOnlyMarked(boolean val) {
+        sp.edit().putBoolean(KEY_ONLY_MARKED, val).apply();
+    }
+
+    public int getRepeatMode() {
+        return sp.getInt(KEY_REPEAT_MODE, REPEAT_ALL);
+    }
+
+    public void setRepeatMode(int mode) {
+        sp.edit().putInt(KEY_REPEAT_MODE, mode).apply();
+    }
+
+    public boolean isShuffle() {
+        return sp.getBoolean(KEY_SHUFFLE, false);
+    }
+
+    public void setShuffle(boolean val) {
+        sp.edit().putBoolean(KEY_SHUFFLE, val).apply();
+    }
+
+    public boolean isDarkTheme() {
+        return sp.getBoolean(KEY_DARK_THEME, false);
+    }
+
+    public void setDarkTheme(boolean val) {
+        sp.edit().putBoolean(KEY_DARK_THEME, val).apply();
+    }
+
+    public int getSortMode() {
+        return sp.getInt(KEY_SORT_MODE, SORT_NAME);
+    }
+
+    public void setSortMode(int mode) {
+        sp.edit().putInt(KEY_SORT_MODE, mode).apply();
+    }
+
+    public boolean isEqEnabled() {
+        return sp.getBoolean(KEY_EQ_ENABLED, true);
+    }
+
+    public void setEqEnabled(boolean val) {
+        sp.edit().putBoolean(KEY_EQ_ENABLED, val).apply();
+    }
+
+    public int getEqPreset() {
+        return sp.getInt(KEY_EQ_PRESET, -1); // -1 = personalizado
+    }
+
+    public void setEqPreset(int preset) {
+        sp.edit().putInt(KEY_EQ_PRESET, preset).apply();
+    }
+
+    public short[] loadEqBands(int count) {
+        short[] res = new short[count];
+        String raw = sp.getString(KEY_EQ_BANDS, "");
+        if (raw == null || raw.isEmpty()) return res;
+        String[] parts = raw.split(",");
+        for (int i = 0; i < count && i < parts.length; i++) {
+            try {
+                res[i] = Short.parseShort(parts[i].trim());
+            } catch (NumberFormatException ignored) {
+                res[i] = 0;
+            }
+        }
+        return res;
+    }
+
+    public void saveEqBands(short[] bands) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < bands.length; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(bands[i]);
+        }
+        sp.edit().putString(KEY_EQ_BANDS, sb.toString()).apply();
+    }
+
+    public int getBassBoost() {
+        return sp.getInt(KEY_BASS_BOOST, 0); // 0..1000
+    }
+
+    public void setBassBoost(int strength) {
+        sp.edit().putInt(KEY_BASS_BOOST, Math.max(0, Math.min(1000, strength))).apply();
+    }
+}

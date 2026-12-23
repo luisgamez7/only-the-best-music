@@ -1,0 +1,1904 @@
+package com.otbm.music;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.Dialog;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.ServiceConnection;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.media.audiofx.Equalizer;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.provider.Settings;
+import android.text.Editable;
+import android.text.TextUtils;
+import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.widget.BaseAdapter;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.Switch;
+import android.widget.TextView;
+import android.widget.Toast;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * Only The Best Music — Interfaz rápida estilo Google Files con:
+ * - Explorador de canciones y carpetas locales (igual de limpio que Files).
+ * - Casillas ✓ para marcar exactamente qué canciones reproducir (como VLC / Windows Media Player).
+ * - Pestaña "Marcadas" para ver, reordenar y reproducir solo tu selección.
+ * - Ecualizador gráfico real con bandas verticales, modos rápidos y refuerzo de graves.
+ * - Modo claro (como Files) u oscuro con un toque.
+ */
+public class MainActivity extends Activity implements MusicService.PlaybackListener {
+
+    private static final int REQ_STORAGE = 200;
+    private static final int TAB_EXPLORE = 0;
+    private static final int TAB_MARKED = 1;
+    private static final int TAB_EQ = 2;
+
+    // Paleta dinámica (Claro estilo Google Files / Oscuro cómodo)
+    private int cBg, cSurface, cSurfaceAlt, cBorder, cText, cTextMuted, cPrimary, cPrimarySoft, cGreen, cGreenSoft;
+
+    private Prefs prefs;
+    private MusicService musicService;
+    private boolean serviceBound = false;
+
+    private List<Song> allSongs = new ArrayList<>();
+    private Map<Long, Song> songById = new HashMap<>();
+    private List<MusicScanner.FolderGroup> folders = new ArrayList<>();
+    private List<Long> markedIds = new ArrayList<>();
+
+    private int activeTab = TAB_EXPLORE;
+    private boolean showFoldersMode = false;
+    private String selectedFolderName = null;
+    private String searchQuery = "";
+
+    private LinearLayout rootLayout;
+    private FrameLayout contentFrame;
+    private LinearLayout miniPlayer;
+    private TextView miniTitle, miniSub, miniPlayBtn, miniNextBtn;
+    private LinearLayout markedActionBar;
+    private TextView markedActionText, markedPlayBtn;
+    private LinearLayout bottomNav;
+    private TextView[] navButtons = new TextView[3];
+
+    private EditText searchInput;
+    private ListView activeListView;
+    private BaseAdapter activeAdapter;
+    private TextView emptyTextView;
+    private View eqScrollView;
+
+    // Referencias para actualizar el diálogo del reproductor completo
+    private Dialog playerDialog;
+    private TextView dlgTitle, dlgMeta, dlgCurTime, dlgTotTime, dlgPlayBtn;
+    private TextView dlgOnlyMarkedBtn, dlgRepeatBtn, dlgShuffleBtn;
+    private SeekBar dlgSeekBar;
+    private boolean dlgSeeking = false;
+
+    // Referencias del ecualizador gráfico
+    private Switch eqSwitch;
+    private List<VerticalSlider> eqSliders = new ArrayList<>();
+    private List<TextView> eqValueLabels = new ArrayList<>();
+    private List<TextView> eqPresetChips = new ArrayList<>();
+    private SeekBar bassSeekBar;
+    private TextView bassValueLabel;
+    private TextView eqStatusNote;
+
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final Runnable progressTicker = new Runnable() {
+        @Override
+        public void run() {
+            updatePlayerProgress();
+            uiHandler.postDelayed(this, 500);
+        }
+    };
+
+    private final ServiceConnection conn = new ServiceConnection() {
+        @Override
+        public void onServiceConnected(ComponentName name, IBinder binder) {
+            musicService = ((MusicService.LocalBinder) binder).getService();
+            serviceBound = true;
+            musicService.addListener(MainActivity.this);
+            // Sincroniza cola sin interrumpir si ya hay música sonando
+            if (musicService.getCurrentSong() == null && !allSongs.isEmpty()) {
+                List<Song> initial = buildEffectiveQueue();
+                if (!initial.isEmpty()) {
+                    musicService.syncQueueWithoutInterrupt(initial);
+                }
+            }
+            refreshCurrentView();
+            updateMiniPlayer();
+            updatePlayerDialogContent();
+            if (activeTab == TAB_EQ) {
+                renderEqualizerTab();
+            }
+        }
+
+        @Override
+        public void onServiceDisconnected(ComponentName name) {
+            serviceBound = false;
+            musicService = null;
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        prefs = new Prefs(this);
+        markedIds = prefs.loadMarkedIds();
+        applyPalette();
+
+        Intent serviceIntent = new Intent(this, MusicService.class);
+        startService(serviceIntent);
+        bindService(serviceIntent, conn, Context.BIND_AUTO_CREATE);
+
+        buildShell();
+        checkPermissionsAndLoad();
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        uiHandler.post(progressTicker);
+    }
+
+    @Override
+    protected void onStop() {
+        uiHandler.removeCallbacks(progressTicker);
+        super.onStop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (playerDialog != null && playerDialog.isShowing()) {
+            playerDialog.dismiss();
+        }
+        if (serviceBound && musicService != null) {
+            musicService.removeListener(this);
+            unbindService(conn);
+            serviceBound = false;
+        }
+        super.onDestroy();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (activeTab == TAB_EXPLORE && selectedFolderName != null) {
+            selectedFolderName = null;
+            renderExploreTab();
+            return;
+        }
+        if (activeTab != TAB_EXPLORE) {
+            switchTab(TAB_EXPLORE);
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    @Override
+    public void onStateChanged() {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                updateMiniPlayer();
+                updatePlayerDialogContent();
+                if (activeAdapter != null) {
+                    activeAdapter.notifyDataSetChanged();
+                }
+                if (activeTab == TAB_EQ && eqStatusNote != null) {
+                    updateEqStatusLabel();
+                }
+            }
+        });
+    }
+
+    // ---- Paleta de colores claro (Google Files) u oscuro ----
+    private void applyPalette() {
+        boolean dark = prefs.isDarkTheme();
+        if (dark) {
+            cBg = Color.parseColor("#111418");
+            cSurface = Color.parseColor("#1A1F26");
+            cSurfaceAlt = Color.parseColor("#242B35");
+            cBorder = Color.parseColor("#2D3642");
+            cText = Color.parseColor("#F1F3F4");
+            cTextMuted = Color.parseColor("#9AA0A6");
+            cPrimary = Color.parseColor("#669DF6");
+            cPrimarySoft = Color.parseColor("#1C2E4A");
+            cGreen = Color.parseColor("#5BB974");
+            cGreenSoft = Color.parseColor("#1B3325");
+        } else {
+            cBg = Color.parseColor("#FFFFFF");
+            cSurface = Color.parseColor("#FFFFFF");
+            cSurfaceAlt = Color.parseColor("#F1F3F4");
+            cBorder = Color.parseColor("#E0E3E7");
+            cText = Color.parseColor("#202124");
+            cTextMuted = Color.parseColor("#5F6368");
+            cPrimary = Color.parseColor("#1A73E8");
+            cPrimarySoft = Color.parseColor("#E8F0FE");
+            cGreen = Color.parseColor("#188038");
+            cGreenSoft = Color.parseColor("#E6F4EA");
+        }
+
+        Window w = getWindow();
+        if (w != null) {
+            w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+            w.setStatusBarColor(cBg);
+            w.setNavigationBarColor(cSurface);
+            View decor = w.getDecorView();
+            int flags = decor.getSystemUiVisibility();
+            if (dark) {
+                flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            } else {
+                flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            }
+            decor.setSystemUiVisibility(flags);
+        }
+    }
+
+    private int dp(float v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    private GradientDrawable roundRect(int fillColor, float radiusDp, int strokeColor, int strokePx) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(fillColor);
+        d.setCornerRadius(dp(radiusDp));
+        if (strokePx > 0) d.setStroke(strokePx, strokeColor);
+        return d;
+    }
+
+    // ---- Construcción de la estructura principal ----
+    private void buildShell() {
+        rootLayout = new LinearLayout(this);
+        rootLayout.setOrientation(LinearLayout.VERTICAL);
+        rootLayout.setBackgroundColor(cBg);
+
+        contentFrame = new FrameLayout(this);
+        rootLayout.addView(contentFrame, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // Barra rápida estilo VLC / WMP cuando hay canciones marcadas
+        markedActionBar = new LinearLayout(this);
+        markedActionBar.setOrientation(LinearLayout.HORIZONTAL);
+        markedActionBar.setGravity(Gravity.CENTER_VERTICAL);
+        markedActionBar.setPadding(dp(14), dp(8), dp(14), dp(8));
+        markedActionBar.setBackgroundColor(cPrimarySoft);
+        markedActionBar.setVisibility(View.GONE);
+
+        markedActionText = new TextView(this);
+        markedActionText.setTextColor(cPrimary);
+        markedActionText.setTextSize(14);
+        markedActionText.setTypeface(null, Typeface.BOLD);
+        markedActionBar.addView(markedActionText, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        markedPlayBtn = new TextView(this);
+        markedPlayBtn.setText("▶ Reproducir marcadas");
+        markedPlayBtn.setTextColor(Color.WHITE);
+        markedPlayBtn.setTextSize(13);
+        markedPlayBtn.setTypeface(null, Typeface.BOLD);
+        markedPlayBtn.setPadding(dp(14), dp(8), dp(14), dp(8));
+        markedPlayBtn.setBackground(roundRect(cPrimary, 20, 0, 0));
+        markedPlayBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                playMarkedQueue(0);
+            }
+        });
+        markedActionBar.addView(markedPlayBtn);
+        rootLayout.addView(markedActionBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Separador fino
+        View sep1 = new View(this);
+        sep1.setBackgroundColor(cBorder);
+        rootLayout.addView(sep1, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(0.75f))));
+
+        // Mini reproductor fijo arriba de las pestañas
+        miniPlayer = new LinearLayout(this);
+        miniPlayer.setOrientation(LinearLayout.HORIZONTAL);
+        miniPlayer.setGravity(Gravity.CENTER_VERTICAL);
+        miniPlayer.setPadding(dp(12), dp(8), dp(8), dp(8));
+        miniPlayer.setBackgroundColor(cSurfaceAlt);
+        miniPlayer.setVisibility(View.GONE);
+        miniPlayer.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openPlayerDialog();
+            }
+        });
+
+        TextView miniIcon = new TextView(this);
+        miniIcon.setText("♪");
+        miniIcon.setTextSize(19);
+        miniIcon.setTextColor(Color.WHITE);
+        miniIcon.setGravity(Gravity.CENTER);
+        miniIcon.setBackground(roundRect(cPrimary, 10, 0, 0));
+        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(40), dp(40));
+        iconLp.rightMargin = dp(10);
+        miniPlayer.addView(miniIcon, iconLp);
+
+        LinearLayout miniTexts = new LinearLayout(this);
+        miniTexts.setOrientation(LinearLayout.VERTICAL);
+        miniTitle = new TextView(this);
+        miniTitle.setTextColor(cText);
+        miniTitle.setTextSize(14);
+        miniTitle.setTypeface(null, Typeface.BOLD);
+        miniTitle.setSingleLine(true);
+        miniTitle.setEllipsize(TextUtils.TruncateAt.END);
+        miniSub = new TextView(this);
+        miniSub.setTextColor(cTextMuted);
+        miniSub.setTextSize(12);
+        miniSub.setSingleLine(true);
+        miniSub.setEllipsize(TextUtils.TruncateAt.END);
+        miniTexts.addView(miniTitle);
+        miniTexts.addView(miniSub);
+        miniPlayer.addView(miniTexts, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        miniPlayBtn = makeIconTapButton("▶", 20, cPrimary);
+        miniPlayBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (musicService != null) musicService.togglePlayPause();
+            }
+        });
+        miniPlayer.addView(miniPlayBtn);
+
+        miniNextBtn = makeIconTapButton("⏭", 19, cText);
+        miniNextBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (musicService != null) musicService.playNext(false);
+            }
+        });
+        miniPlayer.addView(miniNextBtn);
+        rootLayout.addView(miniPlayer, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Barra inferior de navegación (estilo Google Files)
+        View sep2 = new View(this);
+        sep2.setBackgroundColor(cBorder);
+        rootLayout.addView(sep2, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(0.75f))));
+
+        bottomNav = new LinearLayout(this);
+        bottomNav.setOrientation(LinearLayout.HORIZONTAL);
+        bottomNav.setBackgroundColor(cSurface);
+        bottomNav.setPadding(dp(4), dp(6), dp(4), dp(6));
+
+        String[] labels = {"Explorar", "Marcadas", "Ecualizador"};
+        String[] icons = {"📁", "✓", "≡"};
+        for (int i = 0; i < 3; i++) {
+            final int tabIdx = i;
+            TextView tv = new TextView(this);
+            tv.setText(icons[i] + "\n" + labels[i]);
+            tv.setGravity(Gravity.CENTER);
+            tv.setTextSize(12);
+            tv.setPadding(dp(4), dp(6), dp(4), dp(6));
+            tv.setLineSpacing(dp(2), 1f);
+            tv.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    switchTab(tabIdx);
+                }
+            });
+            navButtons[i] = tv;
+            bottomNav.addView(tv, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        rootLayout.addView(bottomNav, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        setContentView(rootLayout);
+        updateBottomNavStyles();
+    }
+
+    private TextView makeIconTapButton(String text, float sizeSp, int color) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(sizeSp);
+        tv.setTextColor(color);
+        tv.setGravity(Gravity.CENTER);
+        tv.setMinimumWidth(dp(44));
+        tv.setMinimumHeight(dp(44));
+        tv.setPadding(dp(6), dp(4), dp(6), dp(4));
+        return tv;
+    }
+
+    private void updateBottomNavStyles() {
+        String[] icons = {"📁", "✓", "🎚"};
+        String[] names = {
+                "Explorar",
+                markedIds.isEmpty() ? "Marcadas" : "Marcadas (" + markedIds.size() + ")",
+                "Ecualizador"
+        };
+        for (int i = 0; i < 3; i++) {
+            boolean active = (i == activeTab);
+            navButtons[i].setText(icons[i] + "\n" + names[i]);
+            navButtons[i].setTextColor(active ? cPrimary : cTextMuted);
+            navButtons[i].setTypeface(null, active ? Typeface.BOLD : Typeface.NORMAL);
+            navButtons[i].setBackground(active ? roundRect(cPrimarySoft, 14, 0, 0) : null);
+        }
+    }
+
+    private void switchTab(int tab) {
+        activeTab = tab;
+        updateBottomNavStyles();
+        refreshCurrentView();
+    }
+
+    private void refreshCurrentView() {
+        updateMarkedActionBar();
+        if (activeTab == TAB_EXPLORE) {
+            renderExploreTab();
+        } else if (activeTab == TAB_MARKED) {
+            renderMarkedTab();
+        } else {
+            renderEqualizerTab();
+        }
+    }
+
+    // ---- Permisos de lectura local (Android 8–12 Infinix Hot 20 y Android 13+) ----
+    private boolean hasAudioPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return checkSelfPermission(Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED;
+        }
+        return checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void checkPermissionsAndLoad() {
+        if (hasAudioPermission()) {
+            loadSongsFromDevice();
+        } else {
+            showPermissionScreen();
+            requestAudioPermission();
+        }
+    }
+
+    private void requestAudioPermission() {
+        List<String> req = new ArrayList<>();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            req.add(Manifest.permission.READ_MEDIA_AUDIO);
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                req.add(Manifest.permission.POST_NOTIFICATIONS);
+            }
+        } else {
+            req.add(Manifest.permission.READ_EXTERNAL_STORAGE);
+        }
+        requestPermissions(req.toArray(new String[0]), REQ_STORAGE);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_STORAGE) {
+            if (hasAudioPermission()) {
+                loadSongsFromDevice();
+            } else {
+                showPermissionScreen();
+            }
+        }
+    }
+
+    private void showPermissionScreen() {
+        contentFrame.removeAllViews();
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setPadding(dp(28), dp(28), dp(28), dp(28));
+
+        TextView icon = new TextView(this);
+        icon.setText("📁");
+        icon.setTextSize(48);
+        icon.setGravity(Gravity.CENTER);
+        box.addView(icon);
+
+        TextView title = new TextView(this);
+        title.setText("Only The Best Music");
+        title.setTextSize(22);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setTextColor(cText);
+        title.setGravity(Gravity.CENTER);
+        title.setPadding(0, dp(12), 0, dp(8));
+        box.addView(title);
+
+        TextView msg = new TextView(this);
+        msg.setText("Para mostrarte las mismas canciones que tienes guardadas en Files, necesitamos tu permiso para leer el audio del teléfono.\n\nEsta app no tiene internet ni anuncios: todo queda en tu teléfono.");
+        msg.setTextSize(15);
+        msg.setTextColor(cTextMuted);
+        msg.setGravity(Gravity.CENTER);
+        msg.setLineSpacing(dp(3), 1f);
+        box.addView(msg);
+
+        Button allowBtn = new Button(this);
+        allowBtn.setText("Permitir acceso a mi música");
+        allowBtn.setAllCaps(false);
+        allowBtn.setTextColor(Color.WHITE);
+        allowBtn.setTextSize(15);
+        allowBtn.setTypeface(null, Typeface.BOLD);
+        allowBtn.setBackground(roundRect(cPrimary, 24, 0, 0));
+        allowBtn.setPadding(dp(24), dp(12), dp(24), dp(12));
+        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        btnLp.topMargin = dp(22);
+        allowBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                requestAudioPermission();
+            }
+        });
+        box.addView(allowBtn, btnLp);
+
+        TextView settingsLink = new TextView(this);
+        settingsLink.setText("Si no abre el permiso, tócalo aquí (Ajustes)");
+        settingsLink.setTextSize(13);
+        settingsLink.setTextColor(cPrimary);
+        settingsLink.setPadding(dp(12), dp(16), dp(12), dp(12));
+        settingsLink.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                i.setData(Uri.fromParts("package", getPackageName(), null));
+                startActivity(i);
+            }
+        });
+        box.addView(settingsLink);
+
+        contentFrame.addView(box);
+    }
+
+    private void loadSongsFromDevice() {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final List<Song> scanned = MusicScanner.scanAllSongs(MainActivity.this, prefs.getSortMode());
+                final List<MusicScanner.FolderGroup> grouped = MusicScanner.groupByFolder(scanned);
+                final Map<Long, Song> byId = new HashMap<>();
+                for (Song s : scanned) byId.put(s.id, s);
+
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        allSongs = scanned;
+                        folders = grouped;
+                        songById = byId;
+
+                        // Conserva solo las marcas de canciones que siguen existiendo en el teléfono
+                        List<Long> validMarked = new ArrayList<>();
+                        for (Long id : markedIds) {
+                            if (songById.containsKey(id)) validMarked.add(id);
+                        }
+                        if (validMarked.size() != markedIds.size()) {
+                            markedIds = validMarked;
+                            prefs.saveMarkedIds(markedIds);
+                        }
+
+                        updateBottomNavStyles();
+                        refreshCurrentView();
+                        updateMiniPlayer();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    // ---- Lógica de marcar canciones (como VLC / Windows Media Player) ----
+    private boolean isMarked(long songId) {
+        return markedIds.contains(songId);
+    }
+
+    private void toggleMark(long songId) {
+        if (markedIds.contains(songId)) {
+            markedIds.remove(songId);
+        } else {
+            markedIds.add(songId);
+        }
+        prefs.saveMarkedIds(markedIds);
+        updateBottomNavStyles();
+        updateMarkedActionBar();
+        if (musicService != null && prefs.isOnlyMarked()) {
+            musicService.syncQueueWithoutInterrupt(getMarkedSongs());
+        }
+        if (activeAdapter != null) activeAdapter.notifyDataSetChanged();
+    }
+
+    private List<Song> getMarkedSongs() {
+        List<Song> res = new ArrayList<>();
+        for (Long id : markedIds) {
+            Song s = songById.get(id);
+            if (s != null) res.add(s);
+        }
+        return res;
+    }
+
+    private List<Song> buildEffectiveQueue() {
+        if (prefs.isOnlyMarked() && !markedIds.isEmpty()) {
+            return getMarkedSongs();
+        }
+        return new ArrayList<>(allSongs);
+    }
+
+    private void playMarkedQueue(int startIdx) {
+        List<Song> queue = getMarkedSongs();
+        if (queue.isEmpty()) {
+            Toast.makeText(this, "Primero marca al menos una canción ✓", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        prefs.setOnlyMarked(true);
+        if (musicService != null) {
+            musicService.playQueue(queue, startIdx);
+        }
+    }
+
+    private void updateMarkedActionBar() {
+        if (markedActionBar == null) return;
+        int count = markedIds.size();
+        if (activeTab == TAB_EXPLORE && count > 0) {
+            markedActionBar.setVisibility(View.VISIBLE);
+            markedActionText.setText(count + (count == 1 ? " canción marcada" : " canciones marcadas"));
+        } else {
+            markedActionBar.setVisibility(View.GONE);
+        }
+    }
+
+    // ---- PANTALLA 1: EXPLORAR (clon rápido y limpio de Google Files) ----
+    private void renderExploreTab() {
+        if (!hasAudioPermission()) {
+            showPermissionScreen();
+            return;
+        }
+
+        contentFrame.removeAllViews();
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(cBg);
+
+        // Encabezado + Barra de búsqueda estilo Google Files
+        LinearLayout topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setPadding(dp(12), dp(10), dp(12), dp(8));
+
+        LinearLayout searchPill = new LinearLayout(this);
+        searchPill.setOrientation(LinearLayout.HORIZONTAL);
+        searchPill.setGravity(Gravity.CENTER_VERTICAL);
+        searchPill.setBackground(roundRect(cSurfaceAlt, 24, 0, 0));
+        searchPill.setPadding(dp(14), dp(2), dp(6), dp(2));
+
+        TextView sIcon = new TextView(this);
+        sIcon.setText("🔍");
+        sIcon.setTextSize(15);
+        sIcon.setPadding(0, 0, dp(8), 0);
+        searchPill.addView(sIcon);
+
+        searchInput = new EditText(this);
+        searchInput.setHint("Buscar en Only The Best Music");
+        searchInput.setText(searchQuery);
+        searchInput.setSelection(searchQuery.length());
+        searchInput.setSingleLine(true);
+        searchInput.setBackground(null);
+        searchInput.setTextSize(14);
+        searchInput.setTextColor(cText);
+        searchInput.setHintTextColor(cTextMuted);
+        searchInput.setPadding(0, dp(10), 0, dp(10));
+        searchPill.addView(searchInput, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final TextView clearBtn = new TextView(this);
+        clearBtn.setText("✕");
+        clearBtn.setTextSize(14);
+        clearBtn.setTextColor(cTextMuted);
+        clearBtn.setPadding(dp(10), dp(8), dp(10), dp(8));
+        clearBtn.setVisibility(searchQuery.isEmpty() ? View.GONE : View.VISIBLE);
+        clearBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                searchInput.setText("");
+            }
+        });
+        searchPill.addView(clearBtn);
+
+        topBar.addView(searchPill, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        // Botón rápido para cambiar Claro/Oscuro
+        TextView themeBtn = makeIconTapButton(prefs.isDarkTheme() ? "☀" : "☾", 19, cText);
+        themeBtn.setContentDescription("Cambiar tema");
+        themeBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                prefs.setDarkTheme(!prefs.isDarkTheme());
+                applyPalette();
+                buildShell();
+                refreshCurrentView();
+                updateMiniPlayer();
+            }
+        });
+        topBar.addView(themeBtn);
+
+        // Botón para actualizar lista desde Files
+        TextView refreshBtn = makeIconTapButton("↻", 20, cText);
+        refreshBtn.setContentDescription("Actualizar canciones");
+        refreshBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                loadSongsFromDevice();
+                Toast.makeText(MainActivity.this, "Actualizando canciones…", Toast.LENGTH_SHORT).show();
+            }
+        });
+        topBar.addView(refreshBtn);
+
+        page.addView(topBar);
+
+        // Tarjetas de resumen estilo Google Files (Categorías rápidas)
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titleRow.setPadding(dp(16), dp(4), dp(12), dp(6));
+
+        TextView appTitle = new TextView(this);
+        appTitle.setText("Only The Best Music");
+        appTitle.setTextSize(17);
+        appTitle.setTypeface(null, Typeface.BOLD);
+        appTitle.setTextColor(cText);
+        titleRow.addView(appTitle, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView sortBtn = new TextView(this);
+        sortBtn.setText(prefs.getSortMode() == Prefs.SORT_RECENT ? "⇅ Recientes" : "⇅ A–Z");
+        sortBtn.setTextSize(12);
+        sortBtn.setTypeface(null, Typeface.BOLD);
+        sortBtn.setTextColor(cPrimary);
+        sortBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
+        sortBtn.setBackground(roundRect(cPrimarySoft, 14, 0, 0));
+        sortBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                int next = prefs.getSortMode() == Prefs.SORT_NAME ? Prefs.SORT_RECENT : Prefs.SORT_NAME;
+                prefs.setSortMode(next);
+                loadSongsFromDevice();
+            }
+        });
+        titleRow.addView(sortBtn);
+        page.addView(titleRow);
+
+        // Chips de filtro: Canciones | Carpetas | Marcadas
+        LinearLayout modeRow = new LinearLayout(this);
+        modeRow.setOrientation(LinearLayout.HORIZONTAL);
+        modeRow.setPadding(dp(16), dp(2), dp(16), dp(8));
+
+        TextView chipSongs = makeFilterChip("Audio (" + allSongs.size() + ")", !showFoldersMode && selectedFolderName == null);
+        chipSongs.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showFoldersMode = false;
+                selectedFolderName = null;
+                renderExploreTab();
+            }
+        });
+        modeRow.addView(chipSongs);
+
+        TextView chipFolders = makeFilterChip("Carpetas (" + folders.size() + ")", showFoldersMode || selectedFolderName != null);
+        LinearLayout.LayoutParams cfLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cfLp.leftMargin = dp(8);
+        chipFolders.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showFoldersMode = true;
+                selectedFolderName = null;
+                renderExploreTab();
+            }
+        });
+        modeRow.addView(chipFolders, cfLp);
+
+        TextView chipMarked = makeFilterChip("Marcadas (" + markedIds.size() + ")", false);
+        LinearLayout.LayoutParams cmLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cmLp.leftMargin = dp(8);
+        chipMarked.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                switchTab(TAB_MARKED);
+            }
+        });
+        modeRow.addView(chipMarked, cmLp);
+        page.addView(modeRow);
+
+        // Cabecera si estamos dentro de una carpeta específica
+        final List<Song> currentSongList = getDisplayedExploreSongs();
+        if (selectedFolderName != null) {
+            LinearLayout folderHeader = new LinearLayout(this);
+            folderHeader.setOrientation(LinearLayout.HORIZONTAL);
+            folderHeader.setGravity(Gravity.CENTER_VERTICAL);
+            folderHeader.setPadding(dp(12), dp(6), dp(12), dp(6));
+            folderHeader.setBackgroundColor(cSurfaceAlt);
+
+            TextView backBtn = new TextView(this);
+            backBtn.setText("← " + selectedFolderName + " (" + currentSongList.size() + ")");
+            backBtn.setTextSize(14);
+            backBtn.setTypeface(null, Typeface.BOLD);
+            backBtn.setTextColor(cText);
+            backBtn.setSingleLine(true);
+            backBtn.setEllipsize(TextUtils.TruncateAt.END);
+            backBtn.setPadding(dp(4), dp(6), dp(8), dp(6));
+            backBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    selectedFolderName = null;
+                    renderExploreTab();
+                }
+            });
+            folderHeader.addView(backBtn, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView markFolderBtn = new TextView(this);
+            boolean allInFolderMarked = !currentSongList.isEmpty() && areAllMarked(currentSongList);
+            markFolderBtn.setText(allInFolderMarked ? "Desmarcar" : "Marcar carpeta");
+            markFolderBtn.setTextSize(12);
+            markFolderBtn.setTypeface(null, Typeface.BOLD);
+            markFolderBtn.setTextColor(cPrimary);
+            markFolderBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
+            markFolderBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (areAllMarked(currentSongList)) {
+                        for (Song s : currentSongList) markedIds.remove(s.id);
+                    } else {
+                        for (Song s : currentSongList) {
+                            if (!markedIds.contains(s.id)) markedIds.add(s.id);
+                        }
+                    }
+                    prefs.saveMarkedIds(markedIds);
+                    updateBottomNavStyles();
+                    updateMarkedActionBar();
+                    if (musicService != null && prefs.isOnlyMarked()) {
+                        musicService.syncQueueWithoutInterrupt(getMarkedSongs());
+                    }
+                    renderExploreTab();
+                }
+            });
+            folderHeader.addView(markFolderBtn);
+            page.addView(folderHeader);
+        }
+
+        // ListView rápida
+        activeListView = new ListView(this);
+        activeListView.setDivider(null);
+        activeListView.setDividerHeight(0);
+        activeListView.setFastScrollEnabled(true);
+        activeListView.setPadding(0, dp(4), 0, dp(8));
+        activeListView.setClipToPadding(false);
+
+        emptyTextView = new TextView(this);
+        emptyTextView.setTextColor(cTextMuted);
+        emptyTextView.setTextSize(14);
+        emptyTextView.setGravity(Gravity.CENTER);
+        emptyTextView.setPadding(dp(24), dp(48), dp(24), dp(24));
+
+        if (showFoldersMode && selectedFolderName == null && searchQuery.trim().isEmpty()) {
+            final FolderAdapter folderAdapter = new FolderAdapter(folders);
+            activeAdapter = folderAdapter;
+            activeListView.setAdapter(folderAdapter);
+            emptyTextView.setText("No se encontraron carpetas de audio.");
+            emptyTextView.setVisibility(folders.isEmpty() ? View.VISIBLE : View.GONE);
+        } else {
+            final SongAdapter songAdapter = new SongAdapter(currentSongList, false);
+            activeAdapter = songAdapter;
+            activeListView.setAdapter(songAdapter);
+            emptyTextView.setText(allSongs.isEmpty()
+                    ? "No se encontraron canciones guardadas en el teléfono."
+                    : "No hay resultados para «" + searchQuery + "».");
+            emptyTextView.setVisibility(currentSongList.isEmpty() ? View.VISIBLE : View.GONE);
+        }
+
+        page.addView(emptyTextView);
+        page.addView(activeListView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // Búsqueda instantánea
+        searchInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void afterTextChanged(Editable s) {}
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                searchQuery = s.toString();
+                clearBtn.setVisibility(searchQuery.isEmpty() ? View.GONE : View.VISIBLE);
+                List<Song> filtered = getDisplayedExploreSongs();
+                if (showFoldersMode && selectedFolderName == null && searchQuery.trim().isEmpty()) {
+                    activeAdapter = new FolderAdapter(folders);
+                    activeListView.setAdapter(activeAdapter);
+                    emptyTextView.setVisibility(folders.isEmpty() ? View.VISIBLE : View.GONE);
+                } else {
+                    activeAdapter = new SongAdapter(filtered, false);
+                    activeListView.setAdapter(activeAdapter);
+                    emptyTextView.setText("No hay resultados para «" + searchQuery + "».");
+                    emptyTextView.setVisibility(filtered.isEmpty() ? View.VISIBLE : View.GONE);
+                }
+            }
+        });
+
+        contentFrame.addView(page);
+    }
+
+    private TextView makeFilterChip(String text, boolean selected) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(13);
+        tv.setTypeface(null, Typeface.BOLD);
+        tv.setTextColor(selected ? cPrimary : cTextMuted);
+        tv.setPadding(dp(14), dp(8), dp(14), dp(8));
+        tv.setBackground(roundRect(selected ? cPrimarySoft : cSurfaceAlt, 18,
+                selected ? cPrimary : cBorder, selected ? dp(1) : 0));
+        return tv;
+    }
+
+    private boolean areAllMarked(List<Song> list) {
+        for (Song s : list) {
+            if (!markedIds.contains(s.id)) return false;
+        }
+        return true;
+    }
+
+    private List<Song> getDisplayedExploreSongs() {
+        List<Song> base;
+        if (selectedFolderName != null) {
+            base = new ArrayList<>();
+            for (Song s : allSongs) {
+                if (selectedFolderName.equals(s.folder)) base.add(s);
+            }
+        } else {
+            base = allSongs;
+        }
+
+        String q = searchQuery.trim().toLowerCase(Locale.ROOT);
+        if (q.isEmpty()) return new ArrayList<>(base);
+
+        List<Song> res = new ArrayList<>();
+        for (Song s : base) {
+            if (s.title.toLowerCase(Locale.ROOT).contains(q)
+                    || s.artist.toLowerCase(Locale.ROOT).contains(q)
+                    || s.folder.toLowerCase(Locale.ROOT).contains(q)) {
+                res.add(s);
+            }
+        }
+        return res;
+    }
+
+    // ---- PANTALLA 2: MARCADAS (tu lista estilo VLC / Windows Media Player) ----
+    private void renderMarkedTab() {
+        contentFrame.removeAllViews();
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(cBg);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.VERTICAL);
+        header.setPadding(dp(16), dp(16), dp(16), dp(12));
+
+        TextView title = new TextView(this);
+        title.setText("Canciones marcadas");
+        title.setTextSize(22);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setTextColor(cText);
+        header.addView(title);
+
+        final List<Song> markedSongs = getMarkedSongs();
+        TextView sub = new TextView(this);
+        sub.setText(markedSongs.isEmpty()
+                ? "Arma tu lista marcando las casillas ✓ en Explorar."
+                : markedSongs.size() + (markedSongs.size() == 1 ? " canción en tu cola · " : " canciones en tu cola · ")
+                + formatTotalDuration(markedSongs));
+        sub.setTextSize(13);
+        sub.setTextColor(cTextMuted);
+        sub.setPadding(0, dp(2), 0, dp(12));
+        header.addView(sub);
+
+        if (!markedSongs.isEmpty()) {
+            LinearLayout btns = new LinearLayout(this);
+            btns.setOrientation(LinearLayout.HORIZONTAL);
+
+            TextView playAllBtn = new TextView(this);
+            playAllBtn.setText("▶ Reproducir solo marcadas");
+            playAllBtn.setGravity(Gravity.CENTER);
+            playAllBtn.setTextColor(Color.WHITE);
+            playAllBtn.setTextSize(14);
+            playAllBtn.setTypeface(null, Typeface.BOLD);
+            playAllBtn.setPadding(dp(16), dp(12), dp(16), dp(12));
+            playAllBtn.setBackground(roundRect(cPrimary, 22, 0, 0));
+            playAllBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    playMarkedQueue(0);
+                }
+            });
+            btns.addView(playAllBtn, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView clearBtn = new TextView(this);
+            clearBtn.setText("Limpiar");
+            clearBtn.setGravity(Gravity.CENTER);
+            clearBtn.setTextColor(cTextMuted);
+            clearBtn.setTextSize(14);
+            clearBtn.setTypeface(null, Typeface.BOLD);
+            clearBtn.setPadding(dp(16), dp(12), dp(16), dp(12));
+            clearBtn.setBackground(roundRect(cSurfaceAlt, 22, 0, 0));
+            LinearLayout.LayoutParams clLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            clLp.leftMargin = dp(8);
+            clearBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    markedIds.clear();
+                    prefs.saveMarkedIds(markedIds);
+                    updateBottomNavStyles();
+                    updateMarkedActionBar();
+                    renderMarkedTab();
+                }
+            });
+            btns.addView(clearBtn, clLp);
+            header.addView(btns);
+        }
+
+        page.addView(header);
+
+        View div = new View(this);
+        div.setBackgroundColor(cBorder);
+        page.addView(div, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(0.75f))));
+
+        activeListView = new ListView(this);
+        activeListView.setDivider(null);
+        activeListView.setDividerHeight(0);
+        activeAdapter = new SongAdapter(markedSongs, true);
+        activeListView.setAdapter(activeAdapter);
+
+        emptyTextView = new TextView(this);
+        emptyTextView.setText("✓ Aún no tienes canciones marcadas.\n\nVe a «Explorar» y toca la casilla al lado de las canciones que quieras escuchar.");
+        emptyTextView.setTextColor(cTextMuted);
+        emptyTextView.setTextSize(14);
+        emptyTextView.setGravity(Gravity.CENTER);
+        emptyTextView.setLineSpacing(dp(3), 1f);
+        emptyTextView.setPadding(dp(28), dp(48), dp(28), dp(24));
+        emptyTextView.setVisibility(markedSongs.isEmpty() ? View.VISIBLE : View.GONE);
+
+        page.addView(emptyTextView);
+        page.addView(activeListView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        contentFrame.addView(page);
+    }
+
+    private String formatTotalDuration(List<Song> list) {
+        long ms = 0;
+        for (Song s : list) ms += s.durationMs;
+        long totalMin = ms / 60000L;
+        if (totalMin < 60) return totalMin + " min";
+        return (totalMin / 60) + " h " + (totalMin % 60) + " min";
+    }
+
+    // ---- PANTALLA 3: ECUALIZADOR GRÁFICO REAL ----
+    private void renderEqualizerTab() {
+        contentFrame.removeAllViews();
+        eqSliders.clear();
+        eqValueLabels.clear();
+        eqPresetChips.clear();
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(cBg);
+        eqScrollView = scroll;
+
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setPadding(dp(16), dp(16), dp(16), dp(24));
+
+        // Encabezado con interruptor ON / OFF
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+
+        LinearLayout titleBox = new LinearLayout(this);
+        titleBox.setOrientation(LinearLayout.VERTICAL);
+        TextView title = new TextView(this);
+        title.setText("Ecualizador gráfico");
+        title.setTextSize(22);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setTextColor(cText);
+        titleBox.addView(title);
+
+        eqStatusNote = new TextView(this);
+        eqStatusNote.setTextSize(12);
+        eqStatusNote.setTextColor(cTextMuted);
+        updateEqStatusLabel();
+        titleBox.addView(eqStatusNote);
+        header.addView(titleBox, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        eqSwitch = new Switch(this);
+        eqSwitch.setChecked(prefs.isEqEnabled());
+        eqSwitch.setOnCheckedChangeListener(null);
+        eqSwitch.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                boolean enabled = eqSwitch.isChecked();
+                if (musicService != null) {
+                    musicService.setEqEnabled(enabled);
+                } else {
+                    prefs.setEqEnabled(enabled);
+                }
+                for (VerticalSlider s : eqSliders) s.setUiEnabled(enabled);
+                if (bassSeekBar != null) bassSeekBar.setEnabled(enabled);
+                updateEqStatusLabel();
+            }
+        });
+        header.addView(eqSwitch);
+        page.addView(header);
+
+        // Modos rápidos (presets) desde el motor de audio del teléfono
+        final Equalizer eq = musicService != null ? musicService.getEqualizer() : null;
+        int numPresets = 0;
+        try {
+            if (eq != null) numPresets = eq.getNumberOfPresets();
+        } catch (Exception ignored) {}
+
+        if (numPresets > 0) {
+            TextView pLabel = new TextView(this);
+            pLabel.setText("Modos rápidos");
+            pLabel.setTextSize(13);
+            pLabel.setTypeface(null, Typeface.BOLD);
+            pLabel.setTextColor(cTextMuted);
+            pLabel.setPadding(0, dp(16), 0, dp(8));
+            page.addView(pLabel);
+
+            HorizontalScrollView hScroll = new HorizontalScrollView(this);
+            hScroll.setHorizontalScrollBarEnabled(false);
+            LinearLayout presetRow = new LinearLayout(this);
+            presetRow.setOrientation(LinearLayout.HORIZONTAL);
+            int currentPreset = prefs.getEqPreset();
+
+            for (short p = 0; p < numPresets; p++) {
+                final short presetIdx = p;
+                String pName = "Modo " + (p + 1);
+                try { pName = eq.getPresetName(p); } catch (Exception ignored) {}
+                final TextView chip = makeFilterChip(pName, p == currentPreset);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                lp.rightMargin = dp(8);
+                chip.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        if (musicService != null) {
+                            musicService.applyPreset(presetIdx);
+                            renderEqualizerTab();
+                        }
+                    }
+                });
+                eqPresetChips.add(chip);
+                presetRow.addView(chip, lp);
+            }
+            hScroll.addView(presetRow);
+            page.addView(hScroll);
+        }
+
+        // Tarjeta con las barras verticales del ecualizador gráfico
+        LinearLayout eqCard = new LinearLayout(this);
+        eqCard.setOrientation(LinearLayout.VERTICAL);
+        eqCard.setBackground(roundRect(cSurfaceAlt, 18, cBorder, Math.max(1, dp(0.75f))));
+        eqCard.setPadding(dp(12), dp(16), dp(12), dp(16));
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cardLp.topMargin = dp(16);
+
+        LinearLayout bandsRow = new LinearLayout(this);
+        bandsRow.setOrientation(LinearLayout.HORIZONTAL);
+        bandsRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        short numBands = 5;
+        short minMb = -1500;
+        short maxMb = 1500;
+        int[] defaultFreqs = {60, 230, 910, 3600, 14000};
+        if (eq != null) {
+            try {
+                numBands = eq.getNumberOfBands();
+                short[] range = eq.getBandLevelRange();
+                minMb = range[0];
+                maxMb = range[1];
+            } catch (Exception ignored) {}
+        }
+        short[] savedBands = prefs.loadEqBands(numBands);
+        boolean eqOn = prefs.isEqEnabled();
+
+        for (short b = 0; b < numBands; b++) {
+            final short bandIdx = b;
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            col.setGravity(Gravity.CENTER_HORIZONTAL);
+
+            int curLevel = (b < savedBands.length) ? savedBands[b] : 0;
+            if (eq != null) {
+                try { curLevel = eq.getBandLevel(b); } catch (Exception ignored) {}
+            }
+
+            final TextView valTv = new TextView(this);
+            valTv.setText(formatDb(curLevel));
+            valTv.setTextSize(11);
+            valTv.setTypeface(null, Typeface.BOLD);
+            valTv.setTextColor(cPrimary);
+            valTv.setGravity(Gravity.CENTER);
+            col.addView(valTv);
+            eqValueLabels.add(valTv);
+
+            VerticalSlider slider = new VerticalSlider(this);
+            slider.setRange(minMb, maxMb);
+            slider.setValue(curLevel, false);
+            slider.setColors(cBorder, cPrimary, cTextMuted, cPrimary);
+            slider.setUiEnabled(eqOn);
+            slider.setOnValueChangeListener(new VerticalSlider.OnValueChangeListener() {
+                @Override
+                public void onChanged(int value, boolean fromUser) {
+                    valTv.setText(formatDb(value));
+                    if (fromUser) {
+                        if (musicService != null) {
+                            musicService.setBandLevel(bandIdx, (short) value);
+                        }
+                        // Desmarca visualmente los presets al ajustar a mano
+                        for (TextView chip : eqPresetChips) {
+                            chip.setTextColor(cTextMuted);
+                            chip.setBackground(roundRect(cSurfaceAlt, 18, cBorder, 0));
+                        }
+                    }
+                }
+            });
+            LinearLayout.LayoutParams slLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(220));
+            slLp.topMargin = dp(4);
+            slLp.bottomMargin = dp(4);
+            col.addView(slider, slLp);
+            eqSliders.add(slider);
+
+            int hz = (b < defaultFreqs.length) ? defaultFreqs[b] : 1000;
+            if (eq != null) {
+                try { hz = eq.getCenterFreq(b) / 1000; } catch (Exception ignored) {}
+            }
+            TextView freqTv = new TextView(this);
+            freqTv.setText(hz >= 1000 ? String.format(Locale.US, "%.1fk", hz / 1000.0).replace(".0k", "k") : hz + " Hz");
+            freqTv.setTextSize(11);
+            freqTv.setTextColor(cTextMuted);
+            freqTv.setGravity(Gravity.CENTER);
+            col.addView(freqTv);
+
+            bandsRow.addView(col, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+
+        eqCard.addView(bandsRow);
+
+        TextView resetBtn = new TextView(this);
+        resetBtn.setText("Restablecer todo (0 dB)");
+        resetBtn.setGravity(Gravity.CENTER);
+        resetBtn.setTextSize(13);
+        resetBtn.setTypeface(null, Typeface.BOLD);
+        resetBtn.setTextColor(cPrimary);
+        resetBtn.setPadding(dp(12), dp(10), dp(12), dp(10));
+        resetBtn.setBackground(roundRect(cPrimarySoft, 14, 0, 0));
+        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rLp.topMargin = dp(14);
+        resetBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (musicService != null) {
+                    musicService.resetEqualizer();
+                } else {
+                    prefs.saveEqBands(new short[5]);
+                    prefs.setBassBoost(0);
+                    prefs.setEqPreset(-1);
+                }
+                renderEqualizerTab();
+            }
+        });
+        eqCard.addView(resetBtn, rLp);
+        page.addView(eqCard, cardLp);
+
+        // Tarjeta de Refuerzo de graves (Bass Boost)
+        LinearLayout bassCard = new LinearLayout(this);
+        bassCard.setOrientation(LinearLayout.VERTICAL);
+        bassCard.setBackground(roundRect(cSurfaceAlt, 18, cBorder, Math.max(1, dp(0.75f))));
+        bassCard.setPadding(dp(16), dp(14), dp(16), dp(14));
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bLp.topMargin = dp(14);
+
+        LinearLayout bassRow = new LinearLayout(this);
+        bassRow.setOrientation(LinearLayout.HORIZONTAL);
+        TextView bassTitle = new TextView(this);
+        bassTitle.setText("Refuerzo de graves (Bass Boost)");
+        bassTitle.setTextSize(14);
+        bassTitle.setTypeface(null, Typeface.BOLD);
+        bassTitle.setTextColor(cText);
+        bassRow.addView(bassTitle, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        bassValueLabel = new TextView(this);
+        int curBass = prefs.getBassBoost();
+        bassValueLabel.setText(Math.round(curBass / 10.0f) + "%");
+        bassValueLabel.setTextSize(13);
+        bassValueLabel.setTypeface(null, Typeface.BOLD);
+        bassValueLabel.setTextColor(cPrimary);
+        bassRow.addView(bassValueLabel);
+        bassCard.addView(bassRow);
+
+        bassSeekBar = new SeekBar(this);
+        bassSeekBar.setMax(1000);
+        bassSeekBar.setProgress(curBass);
+        bassSeekBar.setEnabled(eqOn);
+        bassSeekBar.setPadding(dp(8), dp(12), dp(8), dp(6));
+        bassSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                bassValueLabel.setText(Math.round(progress / 10.0f) + "%");
+                if (fromUser && musicService != null) {
+                    musicService.setBassBoostStrength(progress);
+                }
+            }
+        });
+        bassCard.addView(bassSeekBar);
+        page.addView(bassCard, bLp);
+
+        scroll.addView(page);
+        contentFrame.addView(scroll);
+    }
+
+    private void updateEqStatusLabel() {
+        if (eqStatusNote == null) return;
+        if (!prefs.isEqEnabled()) {
+            eqStatusNote.setText("Apagado · Sonido original del archivo");
+        } else if (musicService != null && musicService.getEqualizer() != null) {
+            eqStatusNote.setText("Activo · Desliza las barras para ajustar el sonido");
+        } else {
+            eqStatusNote.setText("Listo · Se activará al reproducir una canción");
+        }
+    }
+
+    private String formatDb(int milliBels) {
+        float db = milliBels / 100f;
+        if (Math.abs(db) < 0.05f) return "0 dB";
+        return String.format(Locale.US, "%+.0f", db) + " dB";
+    }
+
+    // ---- Mini reproductor y pantalla completa de reproducción ----
+    private void updateMiniPlayer() {
+        if (miniPlayer == null) return;
+        Song current = musicService != null ? musicService.getCurrentSong() : null;
+        if (current == null) {
+            miniPlayer.setVisibility(View.GONE);
+            return;
+        }
+        miniPlayer.setVisibility(View.VISIBLE);
+        miniTitle.setText(current.title);
+        boolean playing = musicService.isPlaying();
+        String mode = prefs.isOnlyMarked() && !markedIds.isEmpty() ? "Solo marcadas" : "Todas";
+        miniSub.setText((playing ? "♪ Sonando · " : "⏸ En pausa · ") + mode + " · " + current.folder);
+        miniPlayBtn.setText(playing ? "⏸" : "▶");
+    }
+
+    private void openPlayerDialog() {
+        if (musicService == null || musicService.getCurrentSong() == null) return;
+        if (playerDialog != null && playerDialog.isShowing()) return;
+
+        playerDialog = new Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(cBg);
+        root.setPadding(dp(20), dp(18), dp(20), dp(22));
+
+        // Barra superior
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView closeBtn = makeIconTapButton("↓", 24, cText);
+        closeBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                playerDialog.dismiss();
+            }
+        });
+        top.addView(closeBtn);
+
+        TextView topTitle = new TextView(this);
+        topTitle.setText("Reproduciendo");
+        topTitle.setGravity(Gravity.CENTER);
+        topTitle.setTextSize(15);
+        topTitle.setTypeface(null, Typeface.BOLD);
+        topTitle.setTextColor(cTextMuted);
+        top.addView(topTitle, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView eqShortcut = new TextView(this);
+        eqShortcut.setText("🎚 EQ");
+        eqShortcut.setTextSize(13);
+        eqShortcut.setTypeface(null, Typeface.BOLD);
+        eqShortcut.setTextColor(cPrimary);
+        eqShortcut.setPadding(dp(12), dp(8), dp(12), dp(8));
+        eqShortcut.setBackground(roundRect(cPrimarySoft, 16, 0, 0));
+        eqShortcut.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                playerDialog.dismiss();
+                switchTab(TAB_EQ);
+            }
+        });
+        top.addView(eqShortcut);
+        root.addView(top);
+
+        // Arte minimalista estilo Files
+        LinearLayout centerArt = new LinearLayout(this);
+        centerArt.setGravity(Gravity.CENTER);
+        TextView bigIcon = new TextView(this);
+        bigIcon.setText("♫");
+        bigIcon.setTextSize(72);
+        bigIcon.setTextColor(cPrimary);
+        bigIcon.setGravity(Gravity.CENTER);
+        bigIcon.setBackground(roundRect(cPrimarySoft, 36, 0, 0));
+        centerArt.addView(bigIcon, new LinearLayout.LayoutParams(dp(200), dp(200)));
+        root.addView(centerArt, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // Título y metadatos
+        dlgTitle = new TextView(this);
+        dlgTitle.setTextSize(22);
+        dlgTitle.setTypeface(null, Typeface.BOLD);
+        dlgTitle.setTextColor(cText);
+        dlgTitle.setMaxLines(2);
+        dlgTitle.setEllipsize(TextUtils.TruncateAt.END);
+        root.addView(dlgTitle);
+
+        dlgMeta = new TextView(this);
+        dlgMeta.setTextSize(14);
+        dlgMeta.setTextColor(cTextMuted);
+        dlgMeta.setPadding(0, dp(4), 0, dp(16));
+        root.addView(dlgMeta);
+
+        // Barra de progreso
+        dlgSeekBar = new SeekBar(this);
+        dlgSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) { dlgSeeking = true; }
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (fromUser && dlgCurTime != null) {
+                    dlgCurTime.setText(formatMs(progress));
+                }
+            }
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+                dlgSeeking = false;
+                if (musicService != null) musicService.seekTo(seekBar.getProgress());
+            }
+        });
+        root.addView(dlgSeekBar);
+
+        LinearLayout times = new LinearLayout(this);
+        times.setOrientation(LinearLayout.HORIZONTAL);
+        times.setPadding(dp(4), dp(2), dp(4), dp(14));
+        dlgCurTime = new TextView(this);
+        dlgCurTime.setTextSize(12);
+        dlgCurTime.setTextColor(cTextMuted);
+        times.addView(dlgCurTime, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        dlgTotTime = new TextView(this);
+        dlgTotTime.setTextSize(12);
+        dlgTotTime.setTextColor(cTextMuted);
+        times.addView(dlgTotTime);
+        root.addView(times);
+
+        // Botones grandes de control
+        LinearLayout ctrls = new LinearLayout(this);
+        ctrls.setOrientation(LinearLayout.HORIZONTAL);
+        ctrls.setGravity(Gravity.CENTER);
+        ctrls.setPadding(0, dp(6), 0, dp(22));
+
+        TextView prev = new TextView(this);
+        prev.setText("⏮");
+        prev.setTextSize(26);
+        prev.setTextColor(cText);
+        prev.setGravity(Gravity.CENTER);
+        prev.setBackground(roundRect(cSurfaceAlt, 28, 0, 0));
+        prev.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { if (musicService != null) musicService.playPrevious(); }
+        });
+        ctrls.addView(prev, new LinearLayout.LayoutParams(dp(56), dp(56)));
+
+        dlgPlayBtn = new TextView(this);
+        dlgPlayBtn.setText("▶");
+        dlgPlayBtn.setTextSize(30);
+        dlgPlayBtn.setTextColor(Color.WHITE);
+        dlgPlayBtn.setGravity(Gravity.CENTER);
+        dlgPlayBtn.setBackground(roundRect(cPrimary, 38, 0, 0));
+        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(dp(76), dp(76));
+        playLp.leftMargin = dp(22);
+        playLp.rightMargin = dp(22);
+        dlgPlayBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { if (musicService != null) musicService.togglePlayPause(); }
+        });
+        ctrls.addView(dlgPlayBtn, playLp);
+
+        TextView next = new TextView(this);
+        next.setText("⏭");
+        next.setTextSize(26);
+        next.setTextColor(cText);
+        next.setGravity(Gravity.CENTER);
+        next.setBackground(roundRect(cSurfaceAlt, 28, 0, 0));
+        next.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { if (musicService != null) musicService.playNext(false); }
+        });
+        ctrls.addView(next, new LinearLayout.LayoutParams(dp(56), dp(56)));
+        root.addView(ctrls);
+
+        // Modos: Solo marcadas | Repetir | Aleatorio
+        LinearLayout modes = new LinearLayout(this);
+        modes.setOrientation(LinearLayout.HORIZONTAL);
+
+        dlgOnlyMarkedBtn = makeModeToggle();
+        dlgOnlyMarkedBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                boolean nextMode = !prefs.isOnlyMarked();
+                prefs.setOnlyMarked(nextMode);
+                if (musicService != null) {
+                    musicService.syncQueueWithoutInterrupt(buildEffectiveQueue());
+                }
+                updatePlayerDialogContent();
+            }
+        });
+        modes.addView(dlgOnlyMarkedBtn, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        dlgRepeatBtn = makeModeToggle();
+        LinearLayout.LayoutParams repLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        repLp.leftMargin = dp(8);
+        repLp.rightMargin = dp(8);
+        dlgRepeatBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                int r = (prefs.getRepeatMode() + 1) % 3;
+                prefs.setRepeatMode(r);
+                updatePlayerDialogContent();
+            }
+        });
+        modes.addView(dlgRepeatBtn, repLp);
+
+        dlgShuffleBtn = makeModeToggle();
+        dlgShuffleBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                prefs.setShuffle(!prefs.isShuffle());
+                updatePlayerDialogContent();
+            }
+        });
+        modes.addView(dlgShuffleBtn, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        root.addView(modes);
+
+        playerDialog.setContentView(root);
+        updatePlayerDialogContent();
+        playerDialog.show();
+    }
+
+    private TextView makeModeToggle() {
+        TextView tv = new TextView(this);
+        tv.setGravity(Gravity.CENTER);
+        tv.setTextSize(12);
+        tv.setTypeface(null, Typeface.BOLD);
+        tv.setPadding(dp(8), dp(11), dp(8), dp(11));
+        return tv;
+    }
+
+    private void updatePlayerDialogContent() {
+        if (playerDialog == null || !playerDialog.isShowing() || musicService == null) return;
+        Song s = musicService.getCurrentSong();
+        if (s == null) return;
+        dlgTitle.setText(s.title);
+        dlgMeta.setText(s.artist + " · " + s.folder);
+        dlgPlayBtn.setText(musicService.isPlaying() ? "⏸" : "▶");
+
+        boolean onlyM = prefs.isOnlyMarked();
+        dlgOnlyMarkedBtn.setText(onlyM ? "✓ Solo marcadas" : "Todas");
+        dlgOnlyMarkedBtn.setTextColor(onlyM ? cPrimary : cTextMuted);
+        dlgOnlyMarkedBtn.setBackground(roundRect(onlyM ? cPrimarySoft : cSurfaceAlt, 14, 0, 0));
+
+        int rep = prefs.getRepeatMode();
+        String repLabel = rep == Prefs.REPEAT_ONE ? "↻ Repetir 1" : (rep == Prefs.REPEAT_ALL ? "↻ Repetir" : "↻ No repetir");
+        dlgRepeatBtn.setText(repLabel);
+        dlgRepeatBtn.setTextColor(rep != Prefs.REPEAT_OFF ? cPrimary : cTextMuted);
+        dlgRepeatBtn.setBackground(roundRect(rep != Prefs.REPEAT_OFF ? cPrimarySoft : cSurfaceAlt, 14, 0, 0));
+
+        boolean sh = prefs.isShuffle();
+        dlgShuffleBtn.setText("⇄ Aleatorio");
+        dlgShuffleBtn.setTextColor(sh ? cPrimary : cTextMuted);
+        dlgShuffleBtn.setBackground(roundRect(sh ? cPrimarySoft : cSurfaceAlt, 14, 0, 0));
+
+        updatePlayerProgress();
+    }
+
+    private void updatePlayerProgress() {
+        if (musicService == null || playerDialog == null || !playerDialog.isShowing()) return;
+        if (dlgSeeking) return;
+        int dur = musicService.getDuration();
+        int pos = musicService.getCurrentPosition();
+        dlgSeekBar.setMax(Math.max(1, dur));
+        dlgSeekBar.setProgress(pos);
+        dlgCurTime.setText(formatMs(pos));
+        dlgTotTime.setText(formatMs(dur));
+    }
+
+    private String formatMs(long ms) {
+        long sec = Math.max(0, ms / 1000L);
+        return String.format(Locale.US, "%d:%02d", sec / 60L, sec % 60L);
+    }
+
+    // ---- Adaptador de Carpetas (estilo Files) ----
+    private class FolderAdapter extends BaseAdapter {
+        private final List<MusicScanner.FolderGroup> items;
+
+        FolderAdapter(List<MusicScanner.FolderGroup> items) {
+            this.items = items;
+        }
+
+        @Override public int getCount() { return items.size(); }
+        @Override public Object getItem(int position) { return items.get(position); }
+        @Override public long getItemId(int position) { return position; }
+
+        @Override
+        public View getView(int position, View convertView, ViewGroup parent) {
+            LinearLayout row;
+            TextView titleTv, subTv;
+            if (convertView == null) {
+                row = new LinearLayout(MainActivity.this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(16), dp(12), dp(16), dp(12));
+
+                TextView icon = new TextView(MainActivity.this);
+                icon.setText("📁");
+                icon.setTextSize(22);
+                icon.setGravity(Gravity.CENTER);
+                icon.setBackground(roundRect(cPrimarySoft, 12, 0, 0));
+                LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(dp(46), dp(46));
+                iLp.rightMargin = dp(14);
+                row.addView(icon, iLp);
+
+                LinearLayout texts = new LinearLayout(MainActivity.this);
+                texts.setOrientation(LinearLayout.VERTICAL);
+                titleTv = new TextView(MainActivity.this);
+                titleTv.setTextSize(15);
+                titleTv.setTypeface(null, Typeface.BOLD);
+                subTv = new TextView(MainActivity.this);
+                subTv.setTextSize(12);
+                texts.addView(titleTv);
+                texts.addView(subTv);
+                row.addView(texts, new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                TextView arrow = new TextView(MainActivity.this);
+                arrow.setText("›");
+                arrow.setTextSize(22);
+                arrow.setTextColor(cTextMuted);
+                row.addView(arrow);
+
+                row.setTag(new TextView[]{titleTv, subTv});
+            } else {
+                row = (LinearLayout) convertView;
+                TextView[] holder = (TextView[]) row.getTag();
+                titleTv = holder[0];
+                subTv = holder[1];
+            }
+
+            final MusicScanner.FolderGroup g = items.get(position);
+            int markedInFolder = 0;
+            for (Song s : g.songs) {
+                if (markedIds.contains(s.id)) markedInFolder++;
+            }
+            titleTv.setText(g.name);
+            titleTv.setTextColor(cText);
+            String extra = markedInFolder > 0 ? " · " + markedInFolder + " marcadas" : "";
+            subTv.setText(g.songs.size() + (g.songs.size() == 1 ? " canción" : " canciones") + extra);
+            subTv.setTextColor(markedInFolder > 0 ? cPrimary : cTextMuted);
+
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    selectedFolderName = g.name;
+                    renderExploreTab();
+                }
+            });
+            return row;
+        }
+    }
+
+    // ---- Adaptador de Canciones con casilla ✓ (y flechas para reordenar en Marcadas) ----
+    private class SongAdapter extends BaseAdapter {
+        private final List<Song> items;
+        private final boolean markedTabMode;
+
+        SongAdapter(List<Song> items, boolean markedTabMode) {
+            this.items = items;
+            this.markedTabMode = markedTabMode;
+        }
+
+        @Override public int getCount() { return items.size(); }
+        @Override public Object getItem(int position) { return items.get(position); }
+        @Override public long getItemId(int position) { return items.get(position).id; }
+
+        @Override
+        public View getView(final int position, View convertView, ViewGroup parent) {
+            final Song song = items.get(position);
+            boolean marked = isMarked(song.id);
+            Song current = musicService != null ? musicService.getCurrentSong() : null;
+            boolean isCurrent = (current != null && current.id == song.id);
+            boolean isPlaying = isCurrent && musicService.isPlaying();
+
+            LinearLayout row = new LinearLayout(MainActivity.this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(14), dp(10), dp(10), dp(10));
+            row.setBackgroundColor(isCurrent ? cGreenSoft : (marked && !markedTabMode ? cPrimarySoft : Color.TRANSPARENT));
+
+            // Ícono limpio de audio estilo Google Files
+            TextView icon = new TextView(MainActivity.this);
+            icon.setText(isPlaying ? "♪" : "♫");
+            icon.setTextSize(19);
+            icon.setGravity(Gravity.CENTER);
+            icon.setTextColor(isCurrent ? Color.WHITE : cPrimary);
+            icon.setBackground(roundRect(isCurrent ? cGreen : cPrimarySoft, 12, 0, 0));
+            LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(dp(44), dp(44));
+            iLp.rightMargin = dp(12);
+            row.addView(icon, iLp);
+
+            // Título + detalles (Carpeta · Duración · Tamaño)
+            LinearLayout texts = new LinearLayout(MainActivity.this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+
+            TextView titleTv = new TextView(MainActivity.this);
+            titleTv.setText(song.title);
+            titleTv.setTextSize(14);
+            titleTv.setTypeface(null, (isCurrent || marked) ? Typeface.BOLD : Typeface.NORMAL);
+            titleTv.setTextColor(isCurrent ? cGreen : cText);
+            titleTv.setSingleLine(true);
+            titleTv.setEllipsize(TextUtils.TruncateAt.END);
+            texts.addView(titleTv);
+
+            TextView subTv = new TextView(MainActivity.this);
+            String statePrefix = isPlaying ? "Sonando · " : (isCurrent ? "En pausa · " : "");
+            subTv.setText(statePrefix + song.folder + " · " + song.getFormattedDuration() + " · " + song.getFormattedSize());
+            subTv.setTextSize(12);
+            subTv.setTextColor(isCurrent ? cGreen : cTextMuted);
+            subTv.setSingleLine(true);
+            subTv.setEllipsize(TextUtils.TruncateAt.END);
+            texts.addView(subTv);
+
+            row.addView(texts, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            // Al tocar la fila, reproduce la canción
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (musicService == null) return;
+                    if (markedTabMode) {
+                        playMarkedQueue(position);
+                    } else if (isMarked(song.id) && prefs.isOnlyMarked()) {
+                        int idx = markedIds.indexOf(song.id);
+                        playMarkedQueue(Math.max(0, idx));
+                    } else {
+                        musicService.playQueue(items, position);
+                    }
+                }
+            });
+
+            if (markedTabMode) {
+                // Botones rápidos ▲ ▼ para ordenar la cola de reproducción
+                TextView upBtn = makeIconTapButton("▲", 14, position > 0 ? cTextMuted : cBorder);
+                upBtn.setMinimumWidth(dp(34));
+                upBtn.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        if (position <= 0) return;
+                        long tmp = markedIds.get(position - 1);
+                        markedIds.set(position - 1, markedIds.get(position));
+                        markedIds.set(position, tmp);
+                        prefs.saveMarkedIds(markedIds);
+                        if (musicService != null && prefs.isOnlyMarked()) {
+                            musicService.syncQueueWithoutInterrupt(getMarkedSongs());
+                        }
+                        renderMarkedTab();
+                    }
+                });
+                row.addView(upBtn);
+
+                TextView downBtn = makeIconTapButton("▼", 14, position < items.size() - 1 ? cTextMuted : cBorder);
+                downBtn.setMinimumWidth(dp(34));
+                downBtn.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        if (position >= markedIds.size() - 1) return;
+                        long tmp = markedIds.get(position + 1);
+                        markedIds.set(position + 1, markedIds.get(position));
+                        markedIds.set(position, tmp);
+                        prefs.saveMarkedIds(markedIds);
+                        if (musicService != null && prefs.isOnlyMarked()) {
+                            musicService.syncQueueWithoutInterrupt(getMarkedSongs());
+                        }
+                        renderMarkedTab();
+                    }
+                });
+                row.addView(downBtn);
+
+                TextView removeBtn = makeIconTapButton("✕", 16, cTextMuted);
+                removeBtn.setMinimumWidth(dp(36));
+                removeBtn.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        toggleMark(song.id);
+                        renderMarkedTab();
+                    }
+                });
+                row.addView(removeBtn);
+            } else {
+                // Casilla grande y cómoda ✓ para marcar o desmarcar (como VLC / WMP)
+                TextView check = new TextView(MainActivity.this);
+                check.setText(marked ? "✓" : "");
+                check.setTextSize(17);
+                check.setTypeface(null, Typeface.BOLD);
+                check.setTextColor(Color.WHITE);
+                check.setGravity(Gravity.CENTER);
+                check.setBackground(marked
+                        ? roundRect(cPrimary, 8, cPrimary, dp(2))
+                        : roundRect(Color.TRANSPARENT, 8, cTextMuted, dp(2)));
+                FrameLayout checkTouch = new FrameLayout(MainActivity.this);
+                checkTouch.setPadding(dp(8), dp(8), dp(8), dp(8));
+                checkTouch.addView(check, new FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER));
+                checkTouch.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        toggleMark(song.id);
+                    }
+                });
+                row.addView(checkTouch);
+            }
+
+            return row;
+        }
+    }
+}

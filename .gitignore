@@ -1,0 +1,11 @@
+# Archivos temporales de compilación
+build/
+*.apk
+
+# Llave privada de firma (NUNCA subir a GitHub)
+*.jks
+*.keystore
+
+# Archivos del sistema
+.DS_Store
+*.tmp
