@@ -10,7 +10,7 @@ Reproductor de música local para Android (**gratis**, **rápido**, **sin intern
 - **100% local y privado:** no solicita permiso de internet.
 
 ## Cómo descargar e instalar en Android
-1. Abre la sección **Releases** de este repositorio y toca **OnlyTheBestMusic.apk** para descargarlo.
+1. **Descarga directa:** [OnlyTheBestMusic.apk (v1.0)](https://github.com/luisgamez7/only-the-best-music/raw/main/descargas/OnlyTheBestMusic.apk)
 2. En tu teléfono abre **Files** → **Descargas** → toca **OnlyTheBestMusic.apk**.
 3. Si Android pide permiso para instalar desde esta fuente, actívalo en **Configuración**, vuelve atrás y pulsa **Instalar**.
 4. Abre **Only The Best Music** y toca **Permitir** cuando te pida leer tu música local.
