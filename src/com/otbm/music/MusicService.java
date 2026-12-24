@@ -5,8 +5,10 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.media.AudioAttributes;
@@ -14,6 +16,7 @@ import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.MediaPlayer;
+import android.media.PlaybackParams;
 import android.media.audiofx.BassBoost;
 import android.media.audiofx.Equalizer;
 import android.media.session.MediaSession;
@@ -30,11 +33,13 @@ import java.util.Map;
 import java.util.Random;
 
 /**
- * Servicio de reproducción en segundo plano (Bloque 1 - v2.0):
- * - Guarda la posición exacta de cada canción (continuar donde iba).
- * - Registra el historial en SQLite (LibraryDb).
- * - Muestra carátula real del álbum en notificación y pantalla de bloqueo.
- * - Maneja errores de códec (ej. WMA/APE/WV no incluidos por Android) con aviso claro.
+ * Servicio de reproducción avanzado (Bloques 1 y 2 — v2.1):
+ * - Velocidad variable (0,25x – 4x) sin cambiar el tono (PlaybackParams).
+ * - Fundido cruzado (Crossfade 1–10s) y reproducción sin pausas (Gapless).
+ * - Temporizador para dormir (Sleep Timer) por minutos o al terminar la canción.
+ * - Pausa automática al desconectar auriculares (ACTION_AUDIO_BECOMING_NOISY) + botones físicos.
+ * - Cola editable (reproducir a continuación, añadir a la cola, reordenar, quitar).
+ * - Actualización en vivo del widget de pantalla de inicio y notificación con carátula.
  */
 public class MusicService extends Service implements
         MediaPlayer.OnCompletionListener,
@@ -69,10 +74,17 @@ public class MusicService extends Service implements
     private LibraryDb db;
     private AudioManager audioManager;
     private AudioFocusRequest focusRequest;
-    private MediaPlayer player;
     private MediaSession mediaSession;
     private Equalizer equalizer;
     private BassBoost bassBoost;
+
+    // Motor doble de MediaPlayer para gapless y crossfade
+    private MediaPlayer player;
+    private MediaPlayer nextPlayer;
+    private int nextPreparedIndex = -1;
+    private boolean nextPlayerReady = false;
+    private boolean isCrossfading = false;
+    private long crossfadeStartMs = 0;
 
     private List<Song> queue = new ArrayList<>();
     private int currentIndex = -1;
@@ -83,13 +95,37 @@ public class MusicService extends Service implements
     private boolean resumeOnFocusGain = false;
     private boolean isForeground = false;
 
-    private final Runnable savePositionTask = new Runnable() {
+    // Sleep Timer
+    private long sleepDeadlineMs = 0;
+    private boolean sleepAtEndOfTrack = false;
+
+    // Pausa automática al desconectar auriculares o Bluetooth
+    private final BroadcastReceiver noisyReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) {
+                if (isPlaying()) {
+                    pause();
+                    emitMessage("Pausa automática: se desconectaron los auriculares");
+                }
+            }
+        }
+    };
+    private boolean noisyRegistered = false;
+
+    private final Runnable monitorTask = new Runnable() {
+        private int tickCount = 0;
+
         @Override
         public void run() {
-            if (isPlaying()) {
+            tickCount++;
+            // Guarda posición cada ~3 segundos (15 ticks x 200ms)
+            if (isPlaying() && tickCount % 15 == 0) {
                 persistCurrentPosition();
             }
-            handler.postDelayed(this, 3000);
+            handleSleepTimerTick();
+            handleTransitionTick();
+            handler.postDelayed(this, 200);
         }
     };
 
@@ -101,32 +137,57 @@ public class MusicService extends Service implements
         audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         createNotificationChannel();
 
+        try {
+            registerReceiver(noisyReceiver, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
+            noisyRegistered = true;
+        } catch (Exception ignored) {}
+
         mediaSession = new MediaSession(this, "OnlyTheBestMusic");
         mediaSession.setCallback(new MediaSession.Callback() {
             @Override public void onPlay() { resume(); }
             @Override public void onPause() { pause(); }
             @Override public void onSkipToNext() { playNext(false); }
             @Override public void onSkipToPrevious() { playPrevious(); }
+            @Override public void onStop() { pause(); }
             @Override public void onSeekTo(long pos) { seekTo((int) pos); }
         });
         mediaSession.setActive(true);
 
         initPlayer();
-        handler.postDelayed(savePositionTask, 3000);
+        handler.postDelayed(monitorTask, 200);
     }
 
-    private void initPlayer() {
-        releasePlayerAndFx();
-        player = new MediaPlayer();
-        player.setWakeMode(getApplicationContext(), PowerManager.PARTIAL_WAKE_LOCK);
-        player.setAudioAttributes(new AudioAttributes.Builder()
+    private MediaPlayer createConfiguredPlayer() {
+        MediaPlayer mp = new MediaPlayer();
+        mp.setWakeMode(getApplicationContext(), PowerManager.PARTIAL_WAKE_LOCK);
+        mp.setAudioAttributes(new AudioAttributes.Builder()
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                 .setUsage(AudioAttributes.USAGE_MEDIA)
                 .build());
+        return mp;
+    }
+
+    private void initPlayer() {
+        releaseNextPlayer();
+        releasePlayerAndFx();
+        player = createConfiguredPlayer();
         player.setOnPreparedListener(this);
         player.setOnCompletionListener(this);
         player.setOnErrorListener(this);
         attachAudioEffects(player.getAudioSessionId());
+    }
+
+    private void releaseNextPlayer() {
+        isCrossfading = false;
+        nextPlayerReady = false;
+        nextPreparedIndex = -1;
+        if (player != null) {
+            try { player.setNextMediaPlayer(null); } catch (Exception ignored) {}
+        }
+        if (nextPlayer != null) {
+            try { nextPlayer.release(); } catch (Exception ignored) {}
+            nextPlayer = null;
+        }
     }
 
     private void attachAudioEffects(int sessionId) {
@@ -217,8 +278,20 @@ public class MusicService extends Service implements
     private void notifyListeners() {
         updateMediaMetadataAndState();
         updateNotification();
+        updateWidget();
         for (PlaybackListener l : new ArrayList<>(listeners)) {
             l.onStateChanged();
+        }
+    }
+
+    private void updateWidget() {
+        Song s = getCurrentSong();
+        if (s == null) {
+            MusicWidgetProvider.updateAll(this, "Only The Best Music", "Toca para abrir tu música", false);
+        } else {
+            boolean playing = isPlaying();
+            String sub = (playing ? "● Sonando · " : "⏸ En pausa · ") + s.artist;
+            MusicWidgetProvider.updateAll(this, s.title, sub, playing);
         }
     }
 
@@ -228,6 +301,311 @@ public class MusicService extends Service implements
         }
     }
 
+    // ---- Velocidad de reproducción (0.25x - 4.0x) sin cambiar el tono ----
+    public float getPlaybackSpeed() {
+        return prefs.getPlaybackSpeed();
+    }
+
+    public void setPlaybackSpeed(float speed) {
+        float clamped = Math.max(0.25f, Math.min(4.0f, speed));
+        prefs.setPlaybackSpeed(clamped);
+        applyPlaybackSpeed(player, isPlaying());
+        notifyListeners();
+    }
+
+    private void applyPlaybackSpeed(MediaPlayer mp, boolean shouldPlay) {
+        if (mp == null) return;
+        float speed = prefs.getPlaybackSpeed();
+        try {
+            PlaybackParams params = mp.getPlaybackParams();
+            params.setSpeed(shouldPlay ? speed : 0.0f);
+            params.setPitch(1.0f);
+            if (shouldPlay) {
+                mp.setPlaybackParams(params);
+            }
+        } catch (Exception e) {
+            if (speed > 2.0f) {
+                try {
+                    PlaybackParams fallback = mp.getPlaybackParams();
+                    fallback.setSpeed(2.0f);
+                    fallback.setPitch(1.0f);
+                    if (shouldPlay) mp.setPlaybackParams(fallback);
+                    prefs.setPlaybackSpeed(2.0f);
+                    emitMessage("Tu teléfono permite máximo 2.0x de velocidad.");
+                } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    // ---- Crossfade / Gapless ----
+    public int getCrossfadeSeconds() {
+        return prefs.getCrossfadeSeconds();
+    }
+
+    public void setCrossfadeSeconds(int sec) {
+        prefs.setCrossfadeSeconds(Math.max(0, Math.min(10, sec)));
+        releaseNextPlayer();
+        prepareNextTrackIfNeeded();
+    }
+
+    private int computeNextIndex(boolean fromAutoEnd) {
+        if (queue.isEmpty()) return -1;
+        int repeatMode = prefs.getRepeatMode();
+        if (fromAutoEnd && repeatMode == Prefs.REPEAT_ONE && currentIndex >= 0) {
+            return currentIndex;
+        }
+        if (prefs.isShuffle() && queue.size() > 1) {
+            int nextIdx;
+            do {
+                nextIdx = random.nextInt(queue.size());
+            } while (nextIdx == currentIndex);
+            return nextIdx;
+        }
+        if (currentIndex + 1 < queue.size()) {
+            return currentIndex + 1;
+        } else if (repeatMode == Prefs.REPEAT_ALL || !fromAutoEnd) {
+            return 0;
+        }
+        return -1;
+    }
+
+    private void prepareNextTrackIfNeeded() {
+        if (!isPrepared || sleepAtEndOfTrack || queue.isEmpty()) return;
+        if (prefs.isShuffle() || prefs.getRepeatMode() == Prefs.REPEAT_ONE) {
+            // En aleatorio o repetir-1 se decide al terminar/saltar
+            return;
+        }
+        int nextIdx = computeNextIndex(true);
+        if (nextIdx < 0 || nextIdx >= queue.size() || nextIdx == currentIndex) return;
+        if (nextPlayer != null && nextPreparedIndex == nextIdx) return;
+
+        releaseNextPlayer();
+        final Song nextSong = queue.get(nextIdx);
+        if (!nextSong.isNativeAndroidCodec()) return;
+
+        try {
+            final MediaPlayer np = createConfiguredPlayer();
+            if (nextSong.contentUri != null && !"file".equals(nextSong.contentUri.getScheme())) {
+                np.setDataSource(getApplicationContext(), nextSong.contentUri);
+            } else {
+                np.setDataSource(nextSong.path);
+            }
+            nextPreparedIndex = nextIdx;
+            nextPlayer = np;
+            np.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+                @Override
+                public void onPrepared(MediaPlayer mp) {
+                    if (mp != nextPlayer) return;
+                    nextPlayerReady = true;
+                    if (prefs.getCrossfadeSeconds() == 0 && player != null && isPrepared) {
+                        try {
+                            player.setNextMediaPlayer(mp);
+                        } catch (Exception ignored) {}
+                    }
+                }
+            });
+            np.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+                @Override
+                public boolean onError(MediaPlayer mp, int what, int extra) {
+                    if (mp == nextPlayer) releaseNextPlayer();
+                    return true;
+                }
+            });
+            np.prepareAsync();
+        } catch (Exception ignored) {
+            releaseNextPlayer();
+        }
+    }
+
+    private void handleTransitionTick() {
+        if (!isPlaying() || player == null || !isPrepared) return;
+        int cfSec = prefs.getCrossfadeSeconds();
+        if (cfSec <= 0 || !nextPlayerReady || nextPlayer == null || sleepAtEndOfTrack) return;
+
+        int dur = getDuration();
+        int pos = getCurrentPosition();
+        int cfMs = cfSec * 1000;
+
+        if (!isCrossfading && dur > cfMs + 2000 && pos >= dur - cfMs) {
+            isCrossfading = true;
+            crossfadeStartMs = System.currentTimeMillis();
+            try {
+                nextPlayer.setVolume(0f, 0f);
+                nextPlayer.start();
+                applyPlaybackSpeed(nextPlayer, true);
+            } catch (Exception e) {
+                isCrossfading = false;
+                releaseNextPlayer();
+            }
+        }
+
+        if (isCrossfading && nextPlayer != null) {
+            float progress = (System.currentTimeMillis() - crossfadeStartMs) / (float) cfMs;
+            if (progress >= 1.0f) {
+                // Completa el relevo al siguiente reproductor
+                MediaPlayer old = player;
+                player = nextPlayer;
+                nextPlayer = null;
+                currentIndex = nextPreparedIndex;
+                nextPreparedIndex = -1;
+                nextPlayerReady = false;
+                isCrossfading = false;
+
+                player.setVolume(1f, 1f);
+                player.setOnPreparedListener(this);
+                player.setOnCompletionListener(this);
+                player.setOnErrorListener(this);
+                attachAudioEffects(player.getAudioSessionId());
+                try { old.release(); } catch (Exception ignored) {}
+
+                Song cur = getCurrentSong();
+                if (cur != null && cur.id > 0) {
+                    db.recordPlayHistory(cur.id);
+                    prefs.setLastSongId(cur.id);
+                }
+                isPlayingNow = true;
+                isPrepared = true;
+                saveQueueState();
+                notifyListeners();
+                prepareNextTrackIfNeeded();
+            } else {
+                float volOut = Math.max(0f, 1f - progress);
+                float volIn = Math.min(1f, progress);
+                try {
+                    player.setVolume(volOut, volOut);
+                    nextPlayer.setVolume(volIn, volIn);
+                } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    // ---- Sleep Timer ----
+    public void startSleepTimerMinutes(int minutes) {
+        sleepAtEndOfTrack = false;
+        sleepDeadlineMs = System.currentTimeMillis() + minutes * 60_000L;
+        if (player != null) {
+            try { player.setVolume(1f, 1f); } catch (Exception ignored) {}
+        }
+        notifyListeners();
+    }
+
+    public void startSleepTimerEndOfTrack() {
+        sleepDeadlineMs = 0;
+        sleepAtEndOfTrack = true;
+        releaseNextPlayer();
+        notifyListeners();
+    }
+
+    public void cancelSleepTimer() {
+        sleepDeadlineMs = 0;
+        sleepAtEndOfTrack = false;
+        if (player != null) {
+            try { player.setVolume(1f, 1f); } catch (Exception ignored) {}
+        }
+        notifyListeners();
+    }
+
+    public boolean isSleepTimerEndOfTrack() {
+        return sleepAtEndOfTrack;
+    }
+
+    public long getSleepTimerRemainingMs() {
+        if (sleepDeadlineMs <= 0) return 0;
+        return Math.max(0, sleepDeadlineMs - System.currentTimeMillis());
+    }
+
+    private void handleSleepTimerTick() {
+        if (sleepDeadlineMs <= 0) return;
+        long rem = sleepDeadlineMs - System.currentTimeMillis();
+        if (rem <= 0) {
+            sleepDeadlineMs = 0;
+            sleepAtEndOfTrack = false;
+            if (player != null) {
+                try { player.setVolume(1f, 1f); } catch (Exception ignored) {}
+            }
+            pause();
+            emitMessage("Temporizador terminado: música en pausa");
+        } else if (rem <= 5000 && player != null && isPlaying()) {
+            float fade = Math.max(0.05f, rem / 5000f);
+            try { player.setVolume(fade, fade); } catch (Exception ignored) {}
+        }
+    }
+
+    // ---- Cola de reproducción editable ----
+    public void playNextInQueue(Song song) {
+        if (song == null) return;
+        if (queue.isEmpty() || currentIndex < 0) {
+            List<Song> one = new ArrayList<>();
+            one.add(song);
+            playQueue(one, 0);
+            return;
+        }
+        // Evita duplicar si ya está más adelante
+        int insertPos = currentIndex + 1;
+        queue.add(insertPos, song);
+        releaseNextPlayer();
+        saveQueueState();
+        notifyListeners();
+        prepareNextTrackIfNeeded();
+    }
+
+    public void addToQueue(Song song) {
+        if (song == null) return;
+        if (queue.isEmpty()) {
+            List<Song> one = new ArrayList<>();
+            one.add(song);
+            playQueue(one, 0);
+            return;
+        }
+        queue.add(song);
+        releaseNextPlayer();
+        saveQueueState();
+        notifyListeners();
+        prepareNextTrackIfNeeded();
+    }
+
+    public void moveQueueItem(int fromIdx, int toIdx) {
+        if (fromIdx < 0 || toIdx < 0 || fromIdx >= queue.size() || toIdx >= queue.size() || fromIdx == toIdx) return;
+        Song moved = queue.remove(fromIdx);
+        queue.add(toIdx, moved);
+        if (currentIndex == fromIdx) {
+            currentIndex = toIdx;
+        } else if (fromIdx < currentIndex && toIdx >= currentIndex) {
+            currentIndex--;
+        } else if (fromIdx > currentIndex && toIdx <= currentIndex) {
+            currentIndex++;
+        }
+        releaseNextPlayer();
+        saveQueueState();
+        notifyListeners();
+        prepareNextTrackIfNeeded();
+    }
+
+    public void removeFromQueue(int idx) {
+        if (idx < 0 || idx >= queue.size()) return;
+        boolean removingCurrent = (idx == currentIndex);
+        queue.remove(idx);
+        if (removingCurrent) {
+            if (queue.isEmpty()) {
+                currentIndex = -1;
+                stopAndHideNotification();
+            } else {
+                currentIndex = Math.min(idx, queue.size() - 1);
+                startCurrentSong(0, isPlayingNow);
+            }
+        } else if (idx < currentIndex) {
+            currentIndex--;
+        }
+        releaseNextPlayer();
+        saveQueueState();
+        notifyListeners();
+        prepareNextTrackIfNeeded();
+    }
+
+    public int getCurrentIndex() {
+        return currentIndex;
+    }
+
     public void playQueue(List<Song> newQueue, int startIndex) {
         playQueueAt(newQueue, startIndex, 0, true);
     }
@@ -235,15 +613,13 @@ public class MusicService extends Service implements
     public void playQueueAt(List<Song> newQueue, int startIndex, int startPosMs, boolean autoStart) {
         if (newQueue == null || newQueue.isEmpty()) return;
         persistCurrentPosition();
+        releaseNextPlayer();
         queue = new ArrayList<>(newQueue);
         currentIndex = Math.max(0, Math.min(startIndex, queue.size() - 1));
         saveQueueState();
         startCurrentSong(startPosMs, autoStart);
     }
 
-    /**
-     * Restaura la última canción y posición guardadas al reabrir la app (sin sonar sola).
-     */
     public boolean restoreLastSession(Map<Long, Song> songById) {
         if (getCurrentSong() != null || songById == null || songById.isEmpty()) return false;
         long lastId = prefs.getLastSongId();
@@ -254,9 +630,7 @@ public class MusicService extends Service implements
             Song s = songById.get(id);
             if (s != null) restoredQueue.add(s);
         }
-        if (restoredQueue.isEmpty()) {
-            restoredQueue.add(songById.get(lastId));
-        }
+        if (restoredQueue.isEmpty()) restoredQueue.add(songById.get(lastId));
 
         int idx = 0;
         for (int i = 0; i < restoredQueue.size(); i++) {
@@ -290,8 +664,10 @@ public class MusicService extends Service implements
         } else {
             currentIndex = -1;
         }
+        releaseNextPlayer();
         saveQueueState();
         notifyListeners();
+        prepareNextTrackIfNeeded();
     }
 
     private void saveQueueState() {
@@ -301,9 +677,7 @@ public class MusicService extends Service implements
         }
         prefs.saveLastQueueIds(ids);
         Song cur = getCurrentSong();
-        if (cur != null && cur.id > 0) {
-            prefs.setLastSongId(cur.id);
-        }
+        if (cur != null && cur.id > 0) prefs.setLastSongId(cur.id);
     }
 
     private void persistCurrentPosition() {
@@ -321,6 +695,7 @@ public class MusicService extends Service implements
         if (song == null) return;
         if (autoStart && !requestAudioFocus()) return;
 
+        releaseNextPlayer();
         pendingSeekMs = Math.max(0, startPosMs);
         autoStartOnPrepared = autoStart;
 
@@ -330,6 +705,7 @@ public class MusicService extends Service implements
             } else {
                 player.reset();
             }
+            player.setVolume(1f, 1f);
             isPrepared = false;
             isPlayingNow = false;
             if (song.contentUri != null && !"file".equals(song.contentUri.getScheme())) {
@@ -338,12 +714,8 @@ public class MusicService extends Service implements
                 player.setDataSource(song.path);
             }
             player.prepareAsync();
-            if (song.id > 0) {
-                prefs.setLastSongId(song.id);
-            }
-            if (autoStart) {
-                ensureForeground();
-            }
+            if (song.id > 0) prefs.setLastSongId(song.id);
+            if (autoStart) ensureForeground();
             notifyListeners();
         } catch (Exception e) {
             isPrepared = false;
@@ -369,12 +741,12 @@ public class MusicService extends Service implements
 
         if (autoStartOnPrepared) {
             mp.start();
+            applyPlaybackSpeed(mp, true);
             isPlayingNow = true;
             Song cur = getCurrentSong();
-            if (cur != null && cur.id > 0) {
-                db.recordPlayHistory(cur.id);
-            }
+            if (cur != null && cur.id > 0) db.recordPlayHistory(cur.id);
             ensureForeground();
+            prepareNextTrackIfNeeded();
         } else {
             isPlayingNow = false;
         }
@@ -388,6 +760,43 @@ public class MusicService extends Service implements
             cur.lastPosMs = 0;
             db.updateSongPosition(cur.id, 0);
         }
+
+        if (sleepAtEndOfTrack) {
+            sleepAtEndOfTrack = false;
+            sleepDeadlineMs = 0;
+            isPlayingNow = false;
+            notifyListeners();
+            emitMessage("Terminó la canción: música en pausa (temporizador)");
+            return;
+        }
+
+        // Si gapless ya avanzó al nextPlayer
+        if (prefs.getCrossfadeSeconds() == 0 && nextPlayer != null && nextPlayerReady && nextPreparedIndex >= 0) {
+            MediaPlayer old = player;
+            player = nextPlayer;
+            nextPlayer = null;
+            currentIndex = nextPreparedIndex;
+            nextPreparedIndex = -1;
+            nextPlayerReady = false;
+            player.setOnPreparedListener(this);
+            player.setOnCompletionListener(this);
+            player.setOnErrorListener(this);
+            attachAudioEffects(player.getAudioSessionId());
+            applyPlaybackSpeed(player, true);
+            try { old.release(); } catch (Exception ignored) {}
+            Song nextCur = getCurrentSong();
+            if (nextCur != null && nextCur.id > 0) {
+                db.recordPlayHistory(nextCur.id);
+                prefs.setLastSongId(nextCur.id);
+            }
+            isPlayingNow = true;
+            isPrepared = true;
+            saveQueueState();
+            notifyListeners();
+            prepareNextTrackIfNeeded();
+            return;
+        }
+
         isPlayingNow = false;
         playNext(true);
     }
@@ -424,6 +833,10 @@ public class MusicService extends Service implements
         if (player != null && isPrepared && player.isPlaying()) {
             player.pause();
         }
+        if (isCrossfading && nextPlayer != null) {
+            try { nextPlayer.pause(); } catch (Exception ignored) {}
+            isCrossfading = false;
+        }
         isPlayingNow = false;
         notifyListeners();
     }
@@ -431,13 +844,14 @@ public class MusicService extends Service implements
     public void resume() {
         if (player != null && isPrepared) {
             if (!requestAudioFocus()) return;
+            player.setVolume(1f, 1f);
             player.start();
+            applyPlaybackSpeed(player, true);
             isPlayingNow = true;
             Song cur = getCurrentSong();
-            if (cur != null && cur.id > 0) {
-                db.recordPlayHistory(cur.id);
-            }
+            if (cur != null && cur.id > 0) db.recordPlayHistory(cur.id);
             ensureForeground();
+            prepareNextTrackIfNeeded();
             notifyListeners();
         } else if (!queue.isEmpty()) {
             if (currentIndex < 0) currentIndex = 0;
@@ -451,34 +865,20 @@ public class MusicService extends Service implements
             return;
         }
         persistCurrentPosition();
-        int repeatMode = prefs.getRepeatMode();
-        if (fromAutoEnd && repeatMode == Prefs.REPEAT_ONE && currentIndex >= 0) {
+        int nextIdx = computeNextIndex(fromAutoEnd);
+        if (nextIdx < 0) {
+            seekTo(0);
+            isPlayingNow = false;
+            notifyListeners();
+            return;
+        }
+        if (fromAutoEnd && prefs.getRepeatMode() == Prefs.REPEAT_ONE && nextIdx == currentIndex) {
             seekTo(0);
             resume();
             return;
         }
-
-        if (prefs.isShuffle() && queue.size() > 1) {
-            int nextIdx;
-            do {
-                nextIdx = random.nextInt(queue.size());
-            } while (nextIdx == currentIndex);
-            currentIndex = nextIdx;
-            startCurrentSong(0, true);
-            return;
-        }
-
-        if (currentIndex + 1 < queue.size()) {
-            currentIndex++;
-            startCurrentSong(0, true);
-        } else if (repeatMode == Prefs.REPEAT_ALL || !fromAutoEnd) {
-            currentIndex = 0;
-            startCurrentSong(0, true);
-        } else {
-            seekTo(0);
-            isPlayingNow = false;
-            notifyListeners();
-        }
+        currentIndex = nextIdx;
+        startCurrentSong(0, true);
     }
 
     public void playPrevious() {
@@ -494,13 +894,8 @@ public class MusicService extends Service implements
                 prevIdx = random.nextInt(queue.size());
             } while (prevIdx == currentIndex);
             currentIndex = prevIdx;
-            startCurrentSong(0, true);
-            return;
-        }
-        if (currentIndex <= 0) {
-            currentIndex = queue.size() - 1;
         } else {
-            currentIndex--;
+            currentIndex = (currentIndex <= 0) ? queue.size() - 1 : currentIndex - 1;
         }
         startCurrentSong(0, true);
     }
@@ -776,18 +1171,17 @@ public class MusicService extends Service implements
                     .putString(MediaMetadata.METADATA_KEY_ARTIST, s.artist)
                     .putString(MediaMetadata.METADATA_KEY_ALBUM, s.album)
                     .putLong(MediaMetadata.METADATA_KEY_DURATION, Math.max(getDuration(), s.durationMs));
-            if (art != null) {
-                mb.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, art);
-            }
+            if (art != null) mb.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, art);
             mediaSession.setMetadata(mb.build());
         }
         int state = isPlaying() ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED;
         long actions = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE |
                 PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_SKIP_TO_NEXT |
-                PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_SEEK_TO;
+                PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_SEEK_TO |
+                PlaybackState.ACTION_STOP;
         mediaSession.setPlaybackState(new PlaybackState.Builder()
                 .setActions(actions)
-                .setState(state, getCurrentPosition(), 1.0f)
+                .setState(state, getCurrentPosition(), isPlaying() ? prefs.getPlaybackSpeed() : 0f)
                 .build());
     }
 
@@ -801,8 +1195,13 @@ public class MusicService extends Service implements
 
     @Override
     public void onDestroy() {
-        handler.removeCallbacks(savePositionTask);
+        handler.removeCallbacks(monitorTask);
         persistCurrentPosition();
+        if (noisyRegistered) {
+            try { unregisterReceiver(noisyReceiver); } catch (Exception ignored) {}
+            noisyRegistered = false;
+        }
+        releaseNextPlayer();
         releasePlayerAndFx();
         if (mediaSession != null) {
             mediaSession.release();
