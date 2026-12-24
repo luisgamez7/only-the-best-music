@@ -426,4 +426,37 @@ public class LibraryDb extends SQLiteOpenHelper {
         SQLiteDatabase db = getWritableDatabase();
         db.delete("streams", "id=?", new String[]{String.valueOf(id)});
     }
+
+    // ---- Estadísticas y diagnóstico (v2.7) ----
+    public static class TopPlayedEntry {
+        public final long songId;
+        public final int playCount;
+        public TopPlayedEntry(long songId, int playCount) {
+            this.songId = songId;
+            this.playCount = playCount;
+        }
+    }
+
+    public List<TopPlayedEntry> loadTopPlayed(int limit) {
+        List<TopPlayedEntry> res = new ArrayList<>();
+        Cursor c = null;
+        try {
+            SQLiteDatabase db = getReadableDatabase();
+            c = db.rawQuery("SELECT id, play_count FROM songs WHERE play_count > 0 ORDER BY play_count DESC, last_played_at DESC LIMIT ?",
+                    new String[]{String.valueOf(Math.max(1, limit))});
+            while (c.moveToNext()) {
+                res.add(new TopPlayedEntry(c.getLong(0), c.getInt(1)));
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return res;
+    }
+
+    public static long getDatabaseSizeBytes(Context ctx) {
+        if (ctx == null) return 0L;
+        java.io.File f = ctx.getDatabasePath(DB_NAME);
+        return (f != null && f.exists()) ? f.length() : 0L;
+    }
 }

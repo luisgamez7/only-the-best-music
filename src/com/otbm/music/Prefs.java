@@ -293,4 +293,27 @@ public class Prefs {
             titlesSp.edit().putString(key, newTitle.trim()).apply();
         }
     }
+
+    public java.util.Map<String, String> exportAllCustomTitles() {
+        java.util.Map<String, String> out = new java.util.HashMap<>();
+        java.util.Map<String, ?> all = titlesSp.getAll();
+        for (java.util.Map.Entry<String, ?> e : all.entrySet()) {
+            if (e.getValue() instanceof String) {
+                out.put(e.getKey(), (String) e.getValue());
+            }
+        }
+        return out;
+    }
+
+    public void importCustomTitles(java.util.Map<String, String> map) {
+        if (map == null) return;
+        SharedPreferences.Editor ed = titlesSp.edit();
+        for (java.util.Map.Entry<String, String> e : map.entrySet()) {
+            String v = e.getValue();
+            if (v != null && !v.trim().isEmpty()) {
+                ed.putString(e.getKey(), v.trim());
+            }
+        }
+        ed.apply();
+    }
 }

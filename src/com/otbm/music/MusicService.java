@@ -804,6 +804,7 @@ public class MusicService extends Service implements
         } catch (Exception e) {
             isPrepared = false;
             isPlayingNow = false;
+            AppLog.log(getApplicationContext(), "Audio", "No se pudo abrir «" + song.title + "»: " + e.getMessage());
             if (song.path != null && (song.path.startsWith("http://") || song.path.startsWith("https://"))) {
                 emitMessage("No se pudo conectar al stream. Revisa tu conexión o la URL.");
             } else if (!song.isNativeAndroidCodec()) {
@@ -893,6 +894,8 @@ public class MusicService extends Service implements
         Song cur = getCurrentSong();
         isPrepared = false;
         isPlayingNow = false;
+        AppLog.log(getApplicationContext(), "MediaPlayer",
+                "Error what=" + what + " extra=" + extra + (cur != null ? " archivo=«" + cur.title + "» (." + cur.extension + ")" : ""));
         initPlayer();
         if (cur != null && !cur.isNativeAndroidCodec()) {
             emitMessage("El formato ." + cur.extension.toUpperCase()
@@ -1478,6 +1481,17 @@ public class MusicService extends Service implements
                 .setActions(actions)
                 .setState(state, getCurrentPosition(), isPlaying() ? prefs.getPlaybackSpeed() : 0f)
                 .build());
+    }
+
+    public String getAudioFxDiagnostics() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("• Ecualizador gráfico: ").append(equalizer != null ? "Sí ✓ (" + equalizer.getNumberOfBands() + " bandas)" : "No / sin pista activa").append('\n');
+        sb.append("• Refuerzo de graves (Bass Boost): ").append(isBassBoostSupported() ? "Sí ✓" : "No soportado").append('\n');
+        sb.append("• Virtualizador 3D: ").append(isVirtualizerSupported() ? "Sí ✓" : "No soportado").append('\n');
+        sb.append("• Reverberación (PresetReverb): ").append(isReverbSupported() ? "Sí ✓" : "No soportado").append('\n');
+        sb.append("• Normalizador (LoudnessEnhancer): ").append(isLoudnessSupported() ? "Sí ✓" : "No soportado").append('\n');
+        sb.append("• Compresor dinámico: ").append(isCompressorSupported() ? "Sí ✓ (Android 9+)" : "No disponible");
+        return sb.toString();
     }
 
     public void stopAndHideNotification() {

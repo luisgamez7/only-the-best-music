@@ -75,6 +75,8 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     private static final int REQ_EXPORT_PLAYLIST = 304;
     private static final int REQ_PICK_LRC = 305;
     private static final int REQ_PICK_SUB = 306;
+    private static final int REQ_EXPORT_BACKUP = 307;
+    private static final int REQ_IMPORT_BACKUP = 308;
 
     private static final int TAB_EXPLORE = 0;
     private static final int TAB_MARKED = 1;
@@ -275,6 +277,10 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             loadExternalLrcFromUri(data.getData(), pendingPickerSongId);
         } else if (requestCode == REQ_PICK_SUB && resultCode == RESULT_OK && data != null && data.getData() != null) {
             loadExternalSubtitleFromUri(data.getData(), pendingPickerSongId);
+        } else if (requestCode == REQ_EXPORT_BACKUP && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            exportBackupToUri(data.getData());
+        } else if (requestCode == REQ_IMPORT_BACKUP && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            importBackupFromUri(data.getData());
         }
     }
 
@@ -1001,6 +1007,16 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             }
         });
         topBar.addView(themeBtn);
+
+        TextView infoBtn = makeIconTapButton("ℹ", 19, cPrimary);
+        infoBtn.setContentDescription("Información técnica y de la app");
+        infoBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showAppInfoDialog();
+            }
+        });
+        topBar.addView(infoBtn);
 
         // Botón para actualizar lista desde Files
         TextView refreshBtn = makeIconTapButton("↻", 20, cText);
@@ -3616,6 +3632,14 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             }
         }));
 
+        box.addView(makeMenuRow("🔍  Detalles técnicos del archivo", cText, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dlg.dismiss();
+                showSongTechInfoDialog(song);
+            }
+        }));
+
         box.addView(makeMenuRow("📝  Letras sincronizadas (.lrc / ID3)", cPrimary, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -4721,6 +4745,571 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         }
         sv.addView(col);
         return sv;
+    }
+
+    // ---- v2.7: Información técnica, Acerca de, Diagnóstico, Estadísticas, Copia de seguridad y Registro ----
+    private void showSongTechInfoDialog(final Song song) {
+        if (song == null) return;
+        Toast.makeText(this, "Leyendo ficha técnica…", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final AudioTechInfo info = AudioTechInfo.inspect(MainActivity.this, song);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        final Dialog dlg = new Dialog(MainActivity.this);
+                        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+                        LinearLayout box = new LinearLayout(MainActivity.this);
+                        box.setOrientation(LinearLayout.VERTICAL);
+                        box.setPadding(dp(20), dp(18), dp(20), dp(14));
+                        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+                        TextView title = new TextView(MainActivity.this);
+                        title.setText("Ficha técnica del archivo");
+                        title.setTextSize(17);
+                        title.setTypeface(null, Typeface.BOLD);
+                        title.setTextColor(cText);
+                        box.addView(title);
+
+                        StringBuilder sb = new StringBuilder();
+                        sb.append("Título: ").append(song.title).append('\n');
+                        if (song.isRenamed()) sb.append("Original: ").append(song.originalTitle).append('\n');
+                        sb.append("Artista: ").append(song.artist).append('\n');
+                        sb.append("Álbum: ").append(song.album).append('\n');
+                        if (!info.albumArtist.isEmpty()) sb.append("Artista del álbum: ").append(info.albumArtist).append('\n');
+                        sb.append("Género: ").append(song.genre).append('\n');
+                        if (!info.year.isEmpty()) sb.append("Año: ").append(info.year).append('\n');
+                        if (!info.trackNumber.isEmpty()) sb.append("Pista: ").append(info.trackNumber).append('\n');
+                        if (!info.discNumber.isEmpty()) sb.append("Disco: ").append(info.discNumber).append('\n');
+                        if (!info.composer.isEmpty()) sb.append("Compositor: ").append(info.composer).append('\n');
+                        sb.append("\nCALIDAD Y FORMATO\n");
+                        sb.append("Códec: ").append(info.codecLabel).append('\n');
+                        sb.append("MIME: ").append(info.mimeType).append('\n');
+                        sb.append("Bitrate: ").append(info.bitrate).append('\n');
+                        sb.append("Muestreo: ").append(info.sampleRate).append('\n');
+                        if (!info.bitDepth.isEmpty()) sb.append("Profundidad: ").append(info.bitDepth).append('\n');
+                        sb.append("Canales: ").append(info.channels).append('\n');
+                        sb.append("Duración: ").append(song.getFormattedDuration()).append('\n');
+                        sb.append("Reproducciones: ").append(song.playCount).append('\n');
+                        sb.append("\nARCHIVO\n");
+                        sb.append("Tamaño: ").append(info.fileSize).append('\n');
+                        if (!info.lastModified.isEmpty()) sb.append("Modificado: ").append(info.lastModified).append('\n');
+                        sb.append("Ruta: ").append(info.path.isEmpty() ? "No disponible" : info.path);
+
+                        ScrollView sv = new ScrollView(MainActivity.this);
+                        TextView body = new TextView(MainActivity.this);
+                        body.setText(sb.toString());
+                        body.setTextSize(13);
+                        body.setTextColor(cText);
+                        body.setLineSpacing(dp(3), 1f);
+                        body.setPadding(0, dp(10), 0, dp(10));
+                        body.setTextIsSelectable(true);
+                        sv.addView(body);
+                        box.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(320)));
+
+                        if (!info.path.isEmpty()) {
+                            box.addView(makeMenuRow("📋  Copiar ruta del archivo", cPrimary, new View.OnClickListener() {
+                                @Override public void onClick(View v) {
+                                    copyToClipboard("Ruta", info.path);
+                                }
+                            }));
+                        }
+                        TextView close = new TextView(MainActivity.this);
+                        close.setText("Cerrar");
+                        close.setGravity(Gravity.CENTER);
+                        close.setTextSize(14);
+                        close.setTypeface(null, Typeface.BOLD);
+                        close.setTextColor(cTextMuted);
+                        close.setPadding(dp(12), dp(8), dp(12), dp(4));
+                        close.setOnClickListener(new View.OnClickListener() {
+                            @Override public void onClick(View v) { dlg.dismiss(); }
+                        });
+                        box.addView(close);
+                        showRoundedDialog(dlg, box);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void showAppInfoDialog() {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(18), dp(20), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        String verName = "2.7";
+        int verCode = 13;
+        try {
+            android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            if (pi.versionName != null) verName = pi.versionName;
+            verCode = pi.versionCode;
+        } catch (Exception ignored) {}
+
+        TextView title = new TextView(this);
+        title.setText("Only The Best Music");
+        title.setTextSize(19);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setTextColor(cText);
+        box.addView(title);
+
+        TextView sub = new TextView(this);
+        sub.setText("Versión " + verName + " (compilación " + verCode + ") · Gratis y sin anuncios\nCreada para luisgamez7 · GitHub público");
+        sub.setTextSize(12);
+        sub.setTextColor(cTextMuted);
+        sub.setPadding(0, dp(3), 0, dp(12));
+        box.addView(sub);
+
+        ScrollView sv = new ScrollView(this);
+        LinearLayout menu = new LinearLayout(this);
+        menu.setOrientation(LinearLayout.VERTICAL);
+
+        menu.addView(makeMenuRow("🔄  Buscar actualizaciones en GitHub", cGreen, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                checkForUpdatesOnGitHub();
+            }
+        }));
+        menu.addView(makeMenuRow("📊  Estadísticas y más escuchadas", cPrimary, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                showLibraryStatsDialog();
+            }
+        }));
+        menu.addView(makeMenuRow("🩺  Diagnóstico del teléfono y caché", cText, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                showDiagnosticsDialog();
+            }
+        }));
+        menu.addView(makeMenuRow("💾  Exportar copia de seguridad (.json)", cText, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                launchExportBackup();
+            }
+        }));
+        menu.addView(makeMenuRow("⭳  Restaurar copia de seguridad", cText, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                launchImportBackup();
+            }
+        }));
+        menu.addView(makeMenuRow("🛠  Registro interno de errores", cText, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                showErrorLogDialog();
+            }
+        }));
+        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v2.7)", cText, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                showAboutChangelogDialog();
+            }
+        }));
+        menu.addView(makeMenuRow("🔒  Privacidad y permisos", cText, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                showPrivacyInfoDialog();
+            }
+        }));
+        menu.addView(makeMenuRow("🌐  Abrir página en GitHub", cPrimary, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW,
+                            Uri.parse("https://github.com/luisgamez7/only-the-best-music/releases")));
+                } catch (Exception e) {
+                    copyToClipboard("GitHub", "https://github.com/luisgamez7/only-the-best-music/releases");
+                }
+            }
+        }));
+
+        sv.addView(menu);
+        box.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(380)));
+
+        TextView close = new TextView(this);
+        close.setText("Cerrar");
+        close.setGravity(Gravity.CENTER);
+        close.setTextSize(14);
+        close.setTypeface(null, Typeface.BOLD);
+        close.setTextColor(cTextMuted);
+        close.setPadding(dp(12), dp(10), dp(12), dp(4));
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); }
+        });
+        box.addView(close);
+        showRoundedDialog(dlg, box);
+    }
+
+    private void showLibraryStatsDialog() {
+        long totalMs = 0L, totalBytes = 0L;
+        Map<String, Integer> extCounts = new HashMap<>();
+        for (Song s : rawDeviceSongs) {
+            totalMs += s.durationMs;
+            totalBytes += s.sizeBytes;
+            String ext = s.extension.isEmpty() ? "OTRO" : s.extension.toUpperCase(Locale.ROOT);
+            extCounts.put(ext, (extCounts.containsKey(ext) ? extCounts.get(ext) : 0) + 1);
+        }
+        long totalHours = totalMs / 3600000L;
+        long totalMins = (totalMs % 3600000L) / 60000L;
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("RESUMEN DE TU BIBLIOTECA\n");
+        sb.append("• Canciones totales: ").append(rawDeviceSongs.size()).append('\n');
+        sb.append("• Canciones visibles: ").append(allSongs.size()).append('\n');
+        sb.append("• Marcadas ✓: ").append(markedIds.size()).append('\n');
+        sb.append("• Ocultas: ").append(hiddenIds.size()).append('\n');
+        sb.append("• Carpetas: ").append(folders.size()).append(" · Álbumes: ").append(albums.size()).append(" · Artistas: ").append(artists.size()).append('\n');
+        sb.append("• Listas guardadas: ").append(playlists.size()).append('\n');
+        sb.append("• Tiempo total: ").append(totalHours).append(" h ").append(totalMins).append(" min\n");
+        sb.append("• Espacio ocupado: ").append(AudioTechInfo.formatBytes(totalBytes)).append("\n\n");
+
+        sb.append("FORMATOS DETECTADOS\n");
+        for (Map.Entry<String, Integer> e : extCounts.entrySet()) {
+            sb.append("• ").append(e.getKey()).append(": ").append(e.getValue()).append('\n');
+        }
+
+        sb.append("\nTOP 10 MÁS ESCUCHADAS\n");
+        List<LibraryDb.TopPlayedEntry> top = db.loadTopPlayed(10);
+        if (top.isEmpty()) {
+            sb.append("Aún no hay reproducciones registradas.");
+        } else {
+            int rank = 1;
+            for (LibraryDb.TopPlayedEntry tp : top) {
+                Song sg = songById.get(tp.songId);
+                if (sg != null) {
+                    sb.append(rank++).append(". ").append(sg.title)
+                            .append(" (").append(tp.playCount).append(tp.playCount == 1 ? " vez)\n" : " veces)\n");
+                }
+            }
+        }
+        showScrollableTextDialog("📊 Estadísticas de tu música", sb.toString().trim());
+    }
+
+    private void showDiagnosticsDialog() {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(18), dp(20), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView title = new TextView(this);
+        title.setText("🩺 Diagnóstico y caché");
+        title.setTextSize(17);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setTextColor(cText);
+        box.addView(title);
+
+        long dbBytes = LibraryDb.getDatabaseSizeBytes(this);
+        long cacheBytes = AudioTechInfo.folderSize(getCacheDir());
+        String fxReport = musicService != null ? musicService.getAudioFxDiagnostics()
+                : "Reproduce una canción primero para consultar el chip de audio.";
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("TELÉFONO\n");
+        sb.append("• Equipo: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL).append('\n');
+        sb.append("• Android: ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append(")\n\n");
+        sb.append("EFECTOS DE AUDIO SOPORTADOS\n").append(fxReport).append("\n\n");
+        sb.append("ALMACENAMIENTO DE LA APP\n");
+        sb.append("• Base de datos local: ").append(AudioTechInfo.formatBytes(dbBytes)).append('\n');
+        sb.append("• Caché (carátulas/FTP): ").append(AudioTechInfo.formatBytes(cacheBytes));
+
+        TextView body = new TextView(this);
+        body.setText(sb.toString());
+        body.setTextSize(13);
+        body.setTextColor(cText);
+        body.setLineSpacing(dp(3), 1f);
+        body.setPadding(0, dp(10), 0, dp(12));
+        box.addView(body);
+
+        box.addView(makeMenuRow("🧹  Limpiar caché (" + AudioTechInfo.formatBytes(cacheBytes) + ")", cPrimary, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                AudioTechInfo.clearCacheDir(getCacheDir());
+                Toast.makeText(MainActivity.this, "Caché limpiada ✓ (tus canciones y listas siguen intactas)", Toast.LENGTH_SHORT).show();
+                dlg.dismiss();
+            }
+        }));
+        TextView close = new TextView(this);
+        close.setText("Cerrar");
+        close.setGravity(Gravity.CENTER);
+        close.setTextSize(14);
+        close.setTypeface(null, Typeface.BOLD);
+        close.setTextColor(cTextMuted);
+        close.setPadding(dp(12), dp(8), dp(12), dp(4));
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); }
+        });
+        box.addView(close);
+        showRoundedDialog(dlg, box);
+    }
+
+    private void showErrorLogDialog() {
+        final String text = AppLog.readAsText(this);
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(18), dp(20), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView title = new TextView(this);
+        title.setText("🛠 Registro interno de errores");
+        title.setTextSize(17);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setTextColor(cText);
+        box.addView(title);
+
+        ScrollView sv = new ScrollView(this);
+        TextView body = new TextView(this);
+        body.setText(text);
+        body.setTextSize(11);
+        body.setTypeface(Typeface.MONOSPACE);
+        body.setTextColor(cText);
+        body.setPadding(0, dp(10), 0, dp(10));
+        body.setTextIsSelectable(true);
+        sv.addView(body);
+        box.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(260)));
+
+        box.addView(makeMenuRow("📋  Copiar registro", cPrimary, new View.OnClickListener() {
+            @Override public void onClick(View v) { copyToClipboard("Registro OTBM", text); }
+        }));
+        box.addView(makeMenuRow("🧹  Limpiar registro", Color.parseColor("#D93025"), new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                AppLog.clear(MainActivity.this);
+                Toast.makeText(MainActivity.this, "Registro limpiado", Toast.LENGTH_SHORT).show();
+                dlg.dismiss();
+            }
+        }));
+        showRoundedDialog(dlg, box);
+    }
+
+    private void showAboutChangelogDialog() {
+        String log = "v2.7 — Información técnica y de la app\n"
+                + "• Ficha técnica real (bitrate, kHz, canales, códec, año, ruta).\n"
+                + "• Pantalla Acerca de, Buscar actualizaciones en GitHub y Privacidad.\n"
+                + "• Diagnóstico de efectos de audio, tamaño BD/caché y Limpiar caché.\n"
+                + "• Estadísticas, formatos y Top 10 más escuchadas.\n"
+                + "• Exportar/restaurar copia de seguridad (.json) y registro de errores.\n\n"
+                + "v2.6 — Continuidad automática universal desde cualquier vista/carpeta.\n"
+                + "v2.5 — Bloque 6: Videos locales, 360°/3D, Cast TV y Android TV.\n"
+                + "v2.4 — Bloque 5: Radio/Streams, UPnP/DLNA, FTP, SMB y Control Remoto Wi-Fi.\n"
+                + "v2.3 — Bloque 4: Letras sincronizadas (.lrc / ID3v2) y subtítulos SRT/ASS.\n"
+                + "v2.2 — Bloque 3: Preajustes ES, normalizador, compresor, reverb, 3D y sincronía ms.\n"
+                + "v2.1 — Bloque 2: Velocidad, gapless/crossfade, dormir, gestos, widget y cola.\n"
+                + "v2.0 — Bloque 1: Biblioteca SQLite, álbumes/artistas/géneros, SD/USB, carátulas y M3U/PLS.\n"
+                + "v1.4 — Menú ⋮: ocultar/eliminar y mover canciones entre carpetas.\n"
+                + "v1.3 — Canción activa resaltada, tiempo en vivo y barra deslizable.\n"
+                + "v1.2 — Renombrar canciones dentro de la app con orden natural.\n"
+                + "v1.1 — Casillas ✓ rápidas y confiables.\n"
+                + "v1.0 — Primera versión estilo Google Files con ecualizador gráfico.";
+        showScrollableTextDialog("📜 Historial de cambios", log);
+    }
+
+    private void showPrivacyInfoDialog() {
+        String p = "Only The Best Music NO muestra anuncios, NO vende datos y NO envía tu música ni tu historial a ningún servidor.\n\n"
+                + "PERMISOS QUE USA:\n"
+                + "• Audio y Video locales: para leer y reproducir los archivos de tu teléfono.\n"
+                + "• Segundo plano / Notificación: para seguir escuchando con la pantalla apagada.\n"
+                + "• Ajustes de audio / Wake Lock: para ecualizador, bajos y no cortar la reproducción.\n"
+                + "• Red / Wi-Fi (desde v2.4): solo cuando tú reproduces radios, buscas DLNA/FTP, transmites a TV, buscas actualizaciones o enciendes el Control Remoto Wi-Fi (con PIN).\n\n"
+                + "Todo lo demás (marcas, listas, historial, letras y copias de seguridad) se guarda 100% en tu teléfono.";
+        showScrollableTextDialog("🔒 Privacidad y permisos", p);
+    }
+
+    private void showScrollableTextDialog(String heading, String text) {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(18), dp(20), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView t = new TextView(this);
+        t.setText(heading);
+        t.setTextSize(17);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(cText);
+        box.addView(t);
+
+        ScrollView sv = new ScrollView(this);
+        TextView body = new TextView(this);
+        body.setText(text);
+        body.setTextSize(13);
+        body.setTextColor(cText);
+        body.setLineSpacing(dp(3), 1f);
+        body.setPadding(0, dp(10), 0, dp(10));
+        sv.addView(body);
+        box.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(340)));
+
+        TextView close = new TextView(this);
+        close.setText("Cerrar");
+        close.setGravity(Gravity.CENTER);
+        close.setTextSize(14);
+        close.setTypeface(null, Typeface.BOLD);
+        close.setTextColor(cPrimary);
+        close.setPadding(dp(12), dp(10), dp(12), dp(4));
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); }
+        });
+        box.addView(close);
+        showRoundedDialog(dlg, box);
+    }
+
+    private void checkForUpdatesOnGitHub() {
+        Toast.makeText(this, "Buscando actualizaciones en GitHub…", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                java.net.HttpURLConnection conn = null;
+                try {
+                    String current = "2.7";
+                    try {
+                        current = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+                    } catch (Exception ignored) {}
+                    java.net.URL u = new java.net.URL("https://api.github.com/repos/luisgamez7/only-the-best-music/releases/latest");
+                    conn = (java.net.HttpURLConnection) u.openConnection();
+                    conn.setConnectTimeout(5000);
+                    conn.setReadTimeout(5000);
+                    conn.setRequestProperty("Accept", "application/vnd.github+json");
+                    InputStream is = conn.getInputStream();
+                    java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                    byte[] buf = new byte[2048];
+                    int n;
+                    while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
+                    org.json.JSONObject jo = new org.json.JSONObject(new String(bos.toByteArray(), java.nio.charset.StandardCharsets.UTF_8));
+                    final String latestTag = jo.optString("tag_name", "").replaceFirst("^v", "");
+                    final String htmlUrl = jo.optString("html_url", "https://github.com/luisgamez7/only-the-best-music/releases");
+                    final String curVer = current;
+                    final boolean newer = compareVersions(latestTag, curVer) > 0;
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (newer) {
+                                final Dialog d = new Dialog(MainActivity.this);
+                                d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+                                LinearLayout b = new LinearLayout(MainActivity.this);
+                                b.setOrientation(LinearLayout.VERTICAL);
+                                b.setPadding(dp(20), dp(18), dp(20), dp(14));
+                                b.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+                                TextView tt = new TextView(MainActivity.this);
+                                tt.setText("¡Nueva versión disponible: v" + latestTag + "!");
+                                tt.setTextSize(17);
+                                tt.setTypeface(null, Typeface.BOLD);
+                                tt.setTextColor(cGreen);
+                                b.addView(tt);
+                                TextView m = new TextView(MainActivity.this);
+                                m.setText("Tienes instalada la v" + curVer + ".\nPuedes descargar la nueva versión directamente desde GitHub.");
+                                m.setTextSize(13);
+                                m.setTextColor(cText);
+                                m.setPadding(0, dp(8), 0, dp(12));
+                                b.addView(m);
+                                TextView dlBtn = makeMenuRow("⭳  Abrir descarga en GitHub", Color.WHITE, new View.OnClickListener() {
+                                    @Override public void onClick(View v) {
+                                        d.dismiss();
+                                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(htmlUrl)));
+                                    }
+                                });
+                                dlBtn.setGravity(Gravity.CENTER);
+                                dlBtn.setBackground(roundRect(cPrimary, 12, 0, 0));
+                                b.addView(dlBtn);
+                                showRoundedDialog(d, b);
+                            } else {
+                                Toast.makeText(MainActivity.this,
+                                        "¡Ya tienes la última versión (v" + curVer + ")! ✓", Toast.LENGTH_LONG).show();
+                            }
+                        }
+                    });
+                } catch (Exception e) {
+                    AppLog.log(MainActivity.this, "Update", "Error buscando actualización: " + e.getMessage());
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            Toast.makeText(MainActivity.this,
+                                    "No se pudo conectar a GitHub. Revisa tu internet.", Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+            }
+        }).start();
+    }
+
+    private int compareVersions(String a, String b) {
+        String[] pa = a.split("\\.");
+        String[] pb = b.split("\\.");
+        int len = Math.max(pa.length, pb.length);
+        for (int i = 0; i < len; i++) {
+            int na = 0, nb = 0;
+            try { if (i < pa.length) na = Integer.parseInt(pa[i].replaceAll("[^0-9]", "")); } catch (Exception ignored) {}
+            try { if (i < pb.length) nb = Integer.parseInt(pb[i].replaceAll("[^0-9]", "")); } catch (Exception ignored) {}
+            if (na != nb) return Integer.compare(na, nb);
+        }
+        return 0;
+    }
+
+    private void launchExportBackup() {
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("application/json");
+        i.putExtra(Intent.EXTRA_TITLE, "OnlyTheBestMusic-respaldo.json");
+        try {
+            startActivityForResult(i, REQ_EXPORT_BACKUP);
+        } catch (Exception e) {
+            Toast.makeText(this, "No se pudo abrir el selector para guardar", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void launchImportBackup() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        try {
+            startActivityForResult(i, REQ_IMPORT_BACKUP);
+        } catch (Exception e) {
+            Toast.makeText(this, "No se pudo abrir el selector de archivos", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void exportBackupToUri(Uri uri) {
+        try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+            String json = BackupManager.buildBackupJson(this, prefs, db);
+            BackupManager.writeToStream(os, json);
+            Toast.makeText(this, "Copia de seguridad guardada ✓", Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            AppLog.log(this, "Backup", "Error exportando: " + e.getMessage());
+            Toast.makeText(this, "No se pudo guardar la copia de seguridad", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void importBackupFromUri(Uri uri) {
+        try (InputStream is = getContentResolver().openInputStream(uri)) {
+            BackupManager.RestoreSummary sum = BackupManager.restoreFromStream(is, prefs, db, songById);
+            markedIds = prefs.loadMarkedIds();
+            hiddenIds = prefs.loadHiddenIds();
+            applyPalette();
+            loadSongsFromDevice();
+            Toast.makeText(this,
+                    "Restaurado ✓ (" + sum.markedCount + " marcadas, " + sum.titlesCount + " nombres, "
+                            + sum.playlistsCount + " listas, " + sum.streamsCount + " streams)",
+                    Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            AppLog.log(this, "Backup", "Error restaurando: " + e.getMessage());
+            Toast.makeText(this, "Archivo de respaldo inválido o dañado", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void copyToClipboard(String label, String text) {
+        try {
+            android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(android.content.ClipData.newPlainText(label, text));
+                Toast.makeText(this, "Copiado al portapapeles ✓", Toast.LENGTH_SHORT).show();
+            }
+        } catch (Exception ignored) {}
     }
 
     private TextView makeMenuRow(String text, int color, View.OnClickListener listener) {
