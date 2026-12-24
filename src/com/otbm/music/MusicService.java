@@ -18,7 +18,11 @@ import android.media.MediaMetadata;
 import android.media.MediaPlayer;
 import android.media.PlaybackParams;
 import android.media.audiofx.BassBoost;
+import android.media.audiofx.DynamicsProcessing;
 import android.media.audiofx.Equalizer;
+import android.media.audiofx.LoudnessEnhancer;
+import android.media.audiofx.PresetReverb;
+import android.media.audiofx.Virtualizer;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.Binder;
@@ -77,6 +81,11 @@ public class MusicService extends Service implements
     private MediaSession mediaSession;
     private Equalizer equalizer;
     private BassBoost bassBoost;
+    private Virtualizer virtualizer;
+    private PresetReverb presetReverb;
+    private LoudnessEnhancer loudnessEnhancer;
+    private DynamicsProcessing dynamicsProcessing;
+    private int selectedAudioTrackIdx = -1;
 
     // Motor doble de MediaPlayer para gapless y crossfade
     private MediaPlayer player;
@@ -222,6 +231,59 @@ public class MusicService extends Service implements
         } catch (Exception ignored) {
             bassBoost = null;
         }
+
+        try {
+            virtualizer = new Virtualizer(0, sessionId);
+            if (virtualizer.getStrengthSupported()) {
+                virtualizer.setStrength((short) prefs.getVirtualizer());
+            }
+            virtualizer.setEnabled(prefs.isEqEnabled() && prefs.getVirtualizer() > 0);
+        } catch (Exception ignored) {
+            virtualizer = null;
+        }
+
+        try {
+            presetReverb = new PresetReverb(0, sessionId);
+            short rp = prefs.getReverbPreset();
+            presetReverb.setPreset(rp);
+            presetReverb.setEnabled(prefs.isEqEnabled() && rp > 0);
+            if (player != null && rp > 0) {
+                try {
+                    player.attachAuxEffect(presetReverb.getId());
+                    player.setAuxEffectSendLevel(0.6f);
+                } catch (Exception ignored) {}
+            }
+        } catch (Exception ignored) {
+            presetReverb = null;
+        }
+
+        try {
+            loudnessEnhancer = new LoudnessEnhancer(sessionId);
+            int gain = prefs.getLoudnessGainMb();
+            loudnessEnhancer.setTargetGain(gain);
+            loudnessEnhancer.setEnabled(prefs.isEqEnabled() && gain > 0);
+        } catch (Exception ignored) {
+            loudnessEnhancer = null;
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                DynamicsProcessing.Config cfg = new DynamicsProcessing.Config.Builder(
+                        DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                        2, false, 0, true, 1, false, 0, true).build();
+                dynamicsProcessing = new DynamicsProcessing(0, sessionId, cfg);
+                // Compresor multibanda suave + limitador anti-distorsión
+                DynamicsProcessing.MbcBand band = new DynamicsProcessing.MbcBand(
+                        true, 20000f, 3.0f, 120.0f, 2.5f, -18.0f, 6.0f, -60.0f, 0.0f, 0.0f, 2.0f);
+                dynamicsProcessing.setMbcBandAllChannelsTo(0, band);
+                DynamicsProcessing.Limiter lim = new DynamicsProcessing.Limiter(
+                        true, true, 0, 1.0f, 60.0f, 10.0f, -1.5f, 0.0f);
+                dynamicsProcessing.setLimiterAllChannelsTo(lim);
+                dynamicsProcessing.setEnabled(prefs.isEqEnabled() && prefs.isCompressorEnabled());
+            } catch (Exception ignored) {
+                dynamicsProcessing = null;
+            }
+        }
     }
 
     private void releaseFx() {
@@ -232,6 +294,22 @@ public class MusicService extends Service implements
         if (bassBoost != null) {
             try { bassBoost.release(); } catch (Exception ignored) {}
             bassBoost = null;
+        }
+        if (virtualizer != null) {
+            try { virtualizer.release(); } catch (Exception ignored) {}
+            virtualizer = null;
+        }
+        if (presetReverb != null) {
+            try { presetReverb.release(); } catch (Exception ignored) {}
+            presetReverb = null;
+        }
+        if (loudnessEnhancer != null) {
+            try { loudnessEnhancer.release(); } catch (Exception ignored) {}
+            loudnessEnhancer = null;
+        }
+        if (dynamicsProcessing != null) {
+            try { dynamicsProcessing.release(); } catch (Exception ignored) {}
+            dynamicsProcessing = null;
         }
     }
 
@@ -733,6 +811,7 @@ public class MusicService extends Service implements
     @Override
     public void onPrepared(MediaPlayer mp) {
         isPrepared = true;
+        selectedAudioTrackIdx = -1;
         applySavedEq();
         if (pendingSeekMs > 0 && pendingSeekMs < mp.getDuration() - 1000) {
             try { mp.seekTo(pendingSeekMs); } catch (Exception ignored) {}
@@ -954,6 +1033,7 @@ public class MusicService extends Service implements
     public Equalizer getEqualizer() { return equalizer; }
 
     public void applySavedEq() {
+        boolean on = prefs.isEqEnabled();
         if (equalizer != null) {
             try {
                 short numBands = equalizer.getNumberOfBands();
@@ -965,7 +1045,7 @@ public class MusicService extends Service implements
                     if (val > range[1]) val = range[1];
                     equalizer.setBandLevel(i, val);
                 }
-                equalizer.setEnabled(prefs.isEqEnabled());
+                equalizer.setEnabled(on);
             } catch (Exception ignored) {}
         }
         if (bassBoost != null) {
@@ -973,7 +1053,40 @@ public class MusicService extends Service implements
                 if (bassBoost.getStrengthSupported()) {
                     bassBoost.setStrength((short) prefs.getBassBoost());
                 }
-                bassBoost.setEnabled(prefs.isEqEnabled());
+                bassBoost.setEnabled(on);
+            } catch (Exception ignored) {}
+        }
+        if (virtualizer != null) {
+            try {
+                if (virtualizer.getStrengthSupported()) {
+                    virtualizer.setStrength((short) prefs.getVirtualizer());
+                }
+                virtualizer.setEnabled(on && prefs.getVirtualizer() > 0);
+            } catch (Exception ignored) {}
+        }
+        if (presetReverb != null) {
+            try {
+                short rp = prefs.getReverbPreset();
+                presetReverb.setPreset(rp);
+                presetReverb.setEnabled(on && rp > 0);
+                if (player != null && rp > 0) {
+                    player.attachAuxEffect(presetReverb.getId());
+                    player.setAuxEffectSendLevel(0.6f);
+                } else if (player != null) {
+                    player.setAuxEffectSendLevel(0.0f);
+                }
+            } catch (Exception ignored) {}
+        }
+        if (loudnessEnhancer != null) {
+            try {
+                int gain = prefs.getLoudnessGainMb();
+                loudnessEnhancer.setTargetGain(gain);
+                loudnessEnhancer.setEnabled(on && gain > 0);
+            } catch (Exception ignored) {}
+        }
+        if (dynamicsProcessing != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                dynamicsProcessing.setEnabled(on && prefs.isCompressorEnabled());
             } catch (Exception ignored) {}
         }
     }
@@ -982,6 +1095,12 @@ public class MusicService extends Service implements
         prefs.setEqEnabled(enabled);
         try { if (equalizer != null) equalizer.setEnabled(enabled); } catch (Exception ignored) {}
         try { if (bassBoost != null) bassBoost.setEnabled(enabled); } catch (Exception ignored) {}
+        try { if (virtualizer != null) virtualizer.setEnabled(enabled && prefs.getVirtualizer() > 0); } catch (Exception ignored) {}
+        try { if (presetReverb != null) presetReverb.setEnabled(enabled && prefs.getReverbPreset() > 0); } catch (Exception ignored) {}
+        try { if (loudnessEnhancer != null) loudnessEnhancer.setEnabled(enabled && prefs.getLoudnessGainMb() > 0); } catch (Exception ignored) {}
+        if (dynamicsProcessing != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try { dynamicsProcessing.setEnabled(enabled && prefs.isCompressorEnabled()); } catch (Exception ignored) {}
+        }
     }
 
     public void setBandLevel(short band, short levelMb) {
@@ -994,6 +1113,7 @@ public class MusicService extends Service implements
             short[] all = new short[num];
             for (short i = 0; i < num; i++) all[i] = equalizer.getBandLevel(i);
             prefs.setEqPreset(-1);
+            prefs.setNamedEqPreset("");
             prefs.saveEqBands(all);
         } catch (Exception ignored) {}
     }
@@ -1006,23 +1126,72 @@ public class MusicService extends Service implements
             short[] all = new short[num];
             for (short i = 0; i < num; i++) all[i] = equalizer.getBandLevel(i);
             prefs.setEqPreset(presetIdx);
+            prefs.setNamedEqPreset("");
             prefs.saveEqBands(all);
         } catch (Exception ignored) {}
     }
 
-    public void resetEqualizer() {
-        if (equalizer == null) return;
+    public void applyNamedPreset(String name, short[] fiveBandCurveMb) {
+        prefs.setEqPreset(-1);
+        prefs.setNamedEqPreset(name);
+        if (equalizer == null) {
+            prefs.saveEqBands(fiveBandCurveMb);
+            return;
+        }
         try {
             short num = equalizer.getNumberOfBands();
-            short[] zeros = new short[num];
+            short[] range = equalizer.getBandLevelRange();
+            short[] all = new short[num];
             for (short i = 0; i < num; i++) {
-                equalizer.setBandLevel(i, (short) 0);
-                zeros[i] = 0;
+                float t = (num <= 1) ? 0f : (i / (float) (num - 1)) * (fiveBandCurveMb.length - 1);
+                int idx0 = (int) Math.floor(t);
+                int idx1 = Math.min(fiveBandCurveMb.length - 1, idx0 + 1);
+                float frac = t - idx0;
+                int interp = Math.round(fiveBandCurveMb[idx0] * (1f - frac) + fiveBandCurveMb[idx1] * frac);
+                short clamped = (short) Math.max(range[0], Math.min(range[1], interp));
+                equalizer.setBandLevel(i, clamped);
+                all[i] = clamped;
             }
-            prefs.setEqPreset(-1);
-            prefs.saveEqBands(zeros);
+            prefs.saveEqBands(all);
         } catch (Exception ignored) {}
+    }
+
+    public void saveCurrentAsCustomPreset() {
+        short num = 5;
+        if (equalizer != null) {
+            try { num = equalizer.getNumberOfBands(); } catch (Exception ignored) {}
+        }
+        short[] cur = prefs.loadEqBands(num);
+        if (equalizer != null) {
+            try {
+                for (short i = 0; i < num; i++) cur[i] = equalizer.getBandLevel(i);
+            } catch (Exception ignored) {}
+        }
+        prefs.saveCustomSavedEqBands(cur);
+        prefs.setNamedEqPreset("Mi ajuste");
+    }
+
+    public void resetEqualizer() {
+        if (equalizer != null) {
+            try {
+                short num = equalizer.getNumberOfBands();
+                short[] zeros = new short[num];
+                for (short i = 0; i < num; i++) {
+                    equalizer.setBandLevel(i, (short) 0);
+                    zeros[i] = 0;
+                }
+                prefs.saveEqBands(zeros);
+            } catch (Exception ignored) {}
+        } else {
+            prefs.saveEqBands(new short[5]);
+        }
+        prefs.setEqPreset(-1);
+        prefs.setNamedEqPreset("Plano");
         setBassBoostStrength(0);
+        setVirtualizerStrength(0);
+        setReverbPreset((short) 0);
+        setLoudnessGainMb(0);
+        setCompressorEnabled(false);
     }
 
     public void setBassBoostStrength(int strength) {
@@ -1040,6 +1209,124 @@ public class MusicService extends Service implements
     public boolean isBassBoostSupported() {
         try {
             return bassBoost != null && bassBoost.getStrengthSupported();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public void setVirtualizerStrength(int strength) {
+        int clamped = Math.max(0, Math.min(1000, strength));
+        prefs.setVirtualizer(clamped);
+        if (virtualizer != null) {
+            try {
+                if (virtualizer.getStrengthSupported()) {
+                    virtualizer.setStrength((short) clamped);
+                }
+                virtualizer.setEnabled(prefs.isEqEnabled() && clamped > 0);
+            } catch (Exception ignored) {}
+        }
+    }
+
+    public boolean isVirtualizerSupported() {
+        try {
+            return virtualizer != null && virtualizer.getStrengthSupported();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public void setReverbPreset(short preset) {
+        short clamped = (short) Math.max(0, Math.min(6, preset));
+        prefs.setReverbPreset(clamped);
+        if (presetReverb != null) {
+            try {
+                presetReverb.setPreset(clamped);
+                presetReverb.setEnabled(prefs.isEqEnabled() && clamped > 0);
+                if (player != null) {
+                    if (clamped > 0 && prefs.isEqEnabled()) {
+                        player.attachAuxEffect(presetReverb.getId());
+                        player.setAuxEffectSendLevel(0.6f);
+                    } else {
+                        player.setAuxEffectSendLevel(0.0f);
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+    }
+
+    public boolean isReverbSupported() {
+        return presetReverb != null;
+    }
+
+    public void setLoudnessGainMb(int gainMb) {
+        int clamped = Math.max(0, Math.min(1500, gainMb));
+        prefs.setLoudnessGainMb(clamped);
+        if (loudnessEnhancer != null) {
+            try {
+                loudnessEnhancer.setTargetGain(clamped);
+                loudnessEnhancer.setEnabled(prefs.isEqEnabled() && clamped > 0);
+            } catch (Exception ignored) {}
+        }
+    }
+
+    public boolean isLoudnessSupported() {
+        return loudnessEnhancer != null;
+    }
+
+    public void setCompressorEnabled(boolean enabled) {
+        prefs.setCompressorEnabled(enabled);
+        if (dynamicsProcessing != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                dynamicsProcessing.setEnabled(prefs.isEqEnabled() && enabled);
+            } catch (Exception ignored) {}
+        }
+    }
+
+    public boolean isCompressorSupported() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && dynamicsProcessing != null;
+    }
+
+    public static class TrackItem {
+        public final int index;
+        public final String label;
+        public TrackItem(int index, String label) {
+            this.index = index;
+            this.label = label;
+        }
+    }
+
+    public List<TrackItem> getAudioTracks() {
+        List<TrackItem> res = new ArrayList<>();
+        if (player == null || !isPrepared) return res;
+        try {
+            MediaPlayer.TrackInfo[] infos = player.getTrackInfo();
+            int count = 0;
+            for (int i = 0; i < infos.length; i++) {
+                if (infos[i].getTrackType() == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO) {
+                    count++;
+                    String lang = infos[i].getLanguage();
+                    if (lang == null || lang.isEmpty() || "und".equals(lang)) {
+                        lang = "Pista " + count;
+                    } else {
+                        lang = "Pista " + count + " (" + lang.toUpperCase() + ")";
+                    }
+                    res.add(new TrackItem(i, lang));
+                }
+            }
+        } catch (Exception ignored) {}
+        return res;
+    }
+
+    public int getSelectedAudioTrack() {
+        return selectedAudioTrackIdx;
+    }
+
+    public boolean selectAudioTrack(int trackIndex) {
+        if (player == null || !isPrepared) return false;
+        try {
+            player.selectTrack(trackIndex);
+            selectedAudioTrackIdx = trackIndex;
+            return true;
         } catch (Exception e) {
             return false;
         }

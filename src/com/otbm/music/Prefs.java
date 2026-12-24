@@ -201,6 +201,86 @@ public class Prefs {
         sp.edit().putInt(KEY_BASS_BOOST, Math.max(0, Math.min(1000, strength))).apply();
     }
 
+    public int getVirtualizer() {
+        return sp.getInt("virtualizer", 0);
+    }
+
+    public void setVirtualizer(int strength) {
+        sp.edit().putInt("virtualizer", Math.max(0, Math.min(1000, strength))).apply();
+    }
+
+    public short getReverbPreset() {
+        return (short) sp.getInt("reverb_preset", 0);
+    }
+
+    public void setReverbPreset(short preset) {
+        sp.edit().putInt("reverb_preset", Math.max(0, Math.min(6, preset))).apply();
+    }
+
+    public int getLoudnessGainMb() {
+        return sp.getInt("loudness_gain_mb", 0);
+    }
+
+    public void setLoudnessGainMb(int gainMb) {
+        sp.edit().putInt("loudness_gain_mb", Math.max(0, Math.min(1500, gainMb))).apply();
+    }
+
+    public boolean isCompressorEnabled() {
+        return sp.getBoolean("compressor_enabled", false);
+    }
+
+    public void setCompressorEnabled(boolean enabled) {
+        sp.edit().putBoolean("compressor_enabled", enabled).apply();
+    }
+
+    public int getAudioDelayMs() {
+        return sp.getInt("audio_delay_ms", 0);
+    }
+
+    public void setAudioDelayMs(int delayMs) {
+        sp.edit().putInt("audio_delay_ms", Math.max(-500, Math.min(500, delayMs))).apply();
+    }
+
+    public String getNamedEqPreset() {
+        return sp.getString("eq_named_preset", "");
+    }
+
+    public void setNamedEqPreset(String name) {
+        sp.edit().putString("eq_named_preset", name == null ? "" : name).apply();
+    }
+
+    public short[] loadCustomSavedEqBands(int count) {
+        String raw = sp.getString("eq_custom_saved_bands", "");
+        if (raw == null || raw.isEmpty()) return null;
+        short[] res = new short[count];
+        String[] parts = raw.split(",");
+        for (int i = 0; i < count && i < parts.length; i++) {
+            try {
+                res[i] = Short.parseShort(parts[i].trim());
+            } catch (NumberFormatException ignored) {
+                res[i] = 0;
+            }
+        }
+        return res;
+    }
+
+    public void saveCustomSavedEqBands(short[] bands) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < bands.length; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(bands[i]);
+        }
+        sp.edit().putString("eq_custom_saved_bands", sb.toString()).apply();
+    }
+
+    public boolean isHwDecodePreferred() {
+        return sp.getBoolean("hw_decode_preferred", true);
+    }
+
+    public void setHwDecodePreferred(boolean val) {
+        sp.edit().putBoolean("hw_decode_preferred", val).apply();
+    }
+
     public String getCustomTitle(long songId) {
         return titlesSp.getString(String.valueOf(songId), null);
     }

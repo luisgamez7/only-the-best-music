@@ -1703,7 +1703,85 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         header.addView(eqSwitch);
         page.addView(header);
 
-        // Modos rápidos (presets) desde el motor de audio del teléfono
+        // Preajustes en español (Bloque 3 — Sonido)
+        final String[] namedLabels = {"Plano", "Rock", "Pop", "Jazz", "Clásica", "Graves", "Electrónica", "Voz", "Metal", "Hip-Hop", "Acústico"};
+        final short[][] namedCurves = {
+                {0, 0, 0, 0, 0},
+                {500, 300, -100, 300, 500},
+                {-100, 200, 500, 200, -100},
+                {400, 200, -200, 300, 500},
+                {500, 300, -200, 400, 400},
+                {800, 500, 0, -100, 0},
+                {600, 300, -100, 300, 600},
+                {-200, 100, 500, 400, 100},
+                {600, 100, 0, 400, 600},
+                {700, 400, 0, 200, 400},
+                {400, 200, 100, 300, 400}
+        };
+
+        TextView npLabel = new TextView(this);
+        npLabel.setText("Preajustes (Bloque 3)");
+        npLabel.setTextSize(13);
+        npLabel.setTypeface(null, Typeface.BOLD);
+        npLabel.setTextColor(cTextMuted);
+        npLabel.setPadding(0, dp(16), 0, dp(8));
+        page.addView(npLabel);
+
+        HorizontalScrollView nhScroll = new HorizontalScrollView(this);
+        nhScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout namedRow = new LinearLayout(this);
+        namedRow.setOrientation(LinearLayout.HORIZONTAL);
+        String activeNamed = prefs.getNamedEqPreset();
+
+        for (int i = 0; i < namedLabels.length; i++) {
+            final String pName = namedLabels[i];
+            final short[] pCurve = namedCurves[i];
+            final TextView chip = makeFilterChip(pName, pName.equals(activeNamed));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.rightMargin = dp(8);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (musicService != null) {
+                        musicService.applyNamedPreset(pName, pCurve);
+                    } else {
+                        prefs.setNamedEqPreset(pName);
+                        prefs.saveEqBands(pCurve);
+                    }
+                    renderEqualizerTab();
+                }
+            });
+            eqPresetChips.add(chip);
+            namedRow.addView(chip, lp);
+        }
+
+        // Preajuste guardado por el usuario ("Mi ajuste")
+        final short[] customSaved = prefs.loadCustomSavedEqBands(5);
+        if (customSaved != null) {
+            TextView myChip = makeFilterChip("★ Mi ajuste", "Mi ajuste".equals(activeNamed));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.rightMargin = dp(8);
+            myChip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (musicService != null) {
+                        musicService.applyNamedPreset("Mi ajuste", customSaved);
+                    } else {
+                        prefs.setNamedEqPreset("Mi ajuste");
+                        prefs.saveEqBands(customSaved);
+                    }
+                    renderEqualizerTab();
+                }
+            });
+            eqPresetChips.add(myChip);
+            namedRow.addView(myChip, lp);
+        }
+        nhScroll.addView(namedRow);
+        page.addView(nhScroll);
+
+        // Modos rápidos del chip de audio del teléfono (si existen)
         final Equalizer eq = musicService != null ? musicService.getEqualizer() : null;
         int numPresets = 0;
         try {
@@ -1712,11 +1790,11 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
 
         if (numPresets > 0) {
             TextView pLabel = new TextView(this);
-            pLabel.setText("Modos rápidos");
-            pLabel.setTextSize(13);
+            pLabel.setText("Modos del teléfono");
+            pLabel.setTextSize(12);
             pLabel.setTypeface(null, Typeface.BOLD);
             pLabel.setTextColor(cTextMuted);
-            pLabel.setPadding(0, dp(16), 0, dp(8));
+            pLabel.setPadding(0, dp(12), 0, dp(6));
             page.addView(pLabel);
 
             HorizontalScrollView hScroll = new HorizontalScrollView(this);
@@ -1729,7 +1807,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 final short presetIdx = p;
                 String pName = "Modo " + (p + 1);
                 try { pName = eq.getPresetName(p); } catch (Exception ignored) {}
-                final TextView chip = makeFilterChip(pName, p == currentPreset);
+                final TextView chip = makeFilterChip(pName, activeNamed.isEmpty() && p == currentPreset);
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 lp.rightMargin = dp(8);
@@ -1775,7 +1853,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             } catch (Exception ignored) {}
         }
         short[] savedBands = prefs.loadEqBands(numBands);
-        boolean eqOn = prefs.isEqEnabled();
+        final boolean eqOn = prefs.isEqEnabled();
 
         for (short b = 0; b < numBands; b++) {
             final short bandIdx = b;
@@ -1810,7 +1888,6 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                         if (musicService != null) {
                             musicService.setBandLevel(bandIdx, (short) value);
                         }
-                        // Desmarca visualmente los presets al ajustar a mano
                         for (TextView chip : eqPresetChips) {
                             chip.setTextColor(cTextMuted);
                             chip.setBackground(roundRect(cSurfaceAlt, 18, cBorder, 0));
@@ -1819,7 +1896,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 }
             });
             LinearLayout.LayoutParams slLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(220));
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(200));
             slLp.topMargin = dp(4);
             slLp.bottomMargin = dp(4);
             col.addView(slider, slLp);
@@ -1842,17 +1919,45 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
 
         eqCard.addView(bandsRow);
 
-        TextView resetBtn = new TextView(this);
-        resetBtn.setText("Restablecer todo (0 dB)");
-        resetBtn.setGravity(Gravity.CENTER);
-        resetBtn.setTextSize(13);
-        resetBtn.setTypeface(null, Typeface.BOLD);
-        resetBtn.setTextColor(cPrimary);
-        resetBtn.setPadding(dp(12), dp(10), dp(12), dp(10));
-        resetBtn.setBackground(roundRect(cPrimarySoft, 14, 0, 0));
+        LinearLayout eqBtnRow = new LinearLayout(this);
+        eqBtnRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rLp.topMargin = dp(14);
+
+        TextView savePresetBtn = new TextView(this);
+        savePresetBtn.setText("★ Guardar «Mi ajuste»");
+        savePresetBtn.setGravity(Gravity.CENTER);
+        savePresetBtn.setTextSize(12);
+        savePresetBtn.setTypeface(null, Typeface.BOLD);
+        savePresetBtn.setTextColor(cGreen);
+        savePresetBtn.setPadding(dp(10), dp(10), dp(10), dp(10));
+        savePresetBtn.setBackground(roundRect(cGreenSoft, 14, 0, 0));
+        savePresetBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (musicService != null) {
+                    musicService.saveCurrentAsCustomPreset();
+                } else {
+                    prefs.saveCustomSavedEqBands(prefs.loadEqBands(5));
+                    prefs.setNamedEqPreset("Mi ajuste");
+                }
+                Toast.makeText(MainActivity.this, "Guardado como «Mi ajuste» ✓", Toast.LENGTH_SHORT).show();
+                renderEqualizerTab();
+            }
+        });
+        eqBtnRow.addView(savePresetBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView resetBtn = new TextView(this);
+        resetBtn.setText("Restablecer (0 dB)");
+        resetBtn.setGravity(Gravity.CENTER);
+        resetBtn.setTextSize(12);
+        resetBtn.setTypeface(null, Typeface.BOLD);
+        resetBtn.setTextColor(cPrimary);
+        resetBtn.setPadding(dp(10), dp(10), dp(10), dp(10));
+        resetBtn.setBackground(roundRect(cPrimarySoft, 14, 0, 0));
+        LinearLayout.LayoutParams rbLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        rbLp.leftMargin = dp(8);
         resetBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1861,15 +1966,21 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 } else {
                     prefs.saveEqBands(new short[5]);
                     prefs.setBassBoost(0);
+                    prefs.setVirtualizer(0);
+                    prefs.setReverbPreset((short) 0);
+                    prefs.setLoudnessGainMb(0);
+                    prefs.setCompressorEnabled(false);
                     prefs.setEqPreset(-1);
+                    prefs.setNamedEqPreset("Plano");
                 }
                 renderEqualizerTab();
             }
         });
-        eqCard.addView(resetBtn, rLp);
+        eqBtnRow.addView(resetBtn, rbLp);
+        eqCard.addView(eqBtnRow, rLp);
         page.addView(eqCard, cardLp);
 
-        // Tarjeta de Refuerzo de graves (Bass Boost)
+        // Tarjeta de Refuerzo de graves (Bass Boost) + Virtualizador 3D
         LinearLayout bassCard = new LinearLayout(this);
         bassCard.setOrientation(LinearLayout.VERTICAL);
         bassCard.setBackground(roundRect(cSurfaceAlt, 18, cBorder, Math.max(1, dp(0.75f))));
@@ -1885,8 +1996,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         bassTitle.setTextSize(14);
         bassTitle.setTypeface(null, Typeface.BOLD);
         bassTitle.setTextColor(cText);
-        bassRow.addView(bassTitle, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        bassRow.addView(bassTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         bassValueLabel = new TextView(this);
         int curBass = prefs.getBassBoost();
@@ -1901,20 +2011,250 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         bassSeekBar.setMax(1000);
         bassSeekBar.setProgress(curBass);
         bassSeekBar.setEnabled(eqOn);
-        bassSeekBar.setPadding(dp(8), dp(12), dp(8), dp(6));
+        bassSeekBar.setPadding(dp(8), dp(10), dp(8), dp(10));
         bassSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onStartTrackingTouch(SeekBar seekBar) {}
             @Override public void onStopTrackingTouch(SeekBar seekBar) {}
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                 bassValueLabel.setText(Math.round(progress / 10.0f) + "%");
-                if (fromUser && musicService != null) {
-                    musicService.setBassBoostStrength(progress);
-                }
+                if (fromUser && musicService != null) musicService.setBassBoostStrength(progress);
             }
         });
         bassCard.addView(bassSeekBar);
+
+        LinearLayout virtRow = new LinearLayout(this);
+        virtRow.setOrientation(LinearLayout.HORIZONTAL);
+        virtRow.setPadding(0, dp(8), 0, 0);
+        TextView virtTitle = new TextView(this);
+        virtTitle.setText("Virtualizador / Espacialización 3D");
+        virtTitle.setTextSize(14);
+        virtTitle.setTypeface(null, Typeface.BOLD);
+        virtTitle.setTextColor(cText);
+        virtRow.addView(virtTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final TextView virtVal = new TextView(this);
+        int curVirt = prefs.getVirtualizer();
+        virtVal.setText(Math.round(curVirt / 10.0f) + "%");
+        virtVal.setTextSize(13);
+        virtVal.setTypeface(null, Typeface.BOLD);
+        virtVal.setTextColor(cPrimary);
+        virtRow.addView(virtVal);
+        bassCard.addView(virtRow);
+
+        SeekBar virtSeek = new SeekBar(this);
+        virtSeek.setMax(1000);
+        virtSeek.setProgress(curVirt);
+        virtSeek.setEnabled(eqOn);
+        virtSeek.setPadding(dp(8), dp(10), dp(8), dp(4));
+        virtSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                virtVal.setText(Math.round(progress / 10.0f) + "%");
+                if (fromUser) {
+                    if (musicService != null) musicService.setVirtualizerStrength(progress);
+                    else prefs.setVirtualizer(progress);
+                }
+            }
+        });
+        bassCard.addView(virtSeek);
         page.addView(bassCard, bLp);
+
+        // Tarjeta de Filtros: Normalizador de volumen + Compresor + Reverberación
+        LinearLayout fxCard = new LinearLayout(this);
+        fxCard.setOrientation(LinearLayout.VERTICAL);
+        fxCard.setBackground(roundRect(cSurfaceAlt, 18, cBorder, Math.max(1, dp(0.75f))));
+        fxCard.setPadding(dp(16), dp(14), dp(16), dp(14));
+        LinearLayout.LayoutParams fxLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        fxLp.topMargin = dp(14);
+
+        TextView fxHeading = new TextView(this);
+        fxHeading.setText("Filtros de audio");
+        fxHeading.setTextSize(15);
+        fxHeading.setTypeface(null, Typeface.BOLD);
+        fxHeading.setTextColor(cText);
+        fxHeading.setPadding(0, 0, 0, dp(8));
+        fxCard.addView(fxHeading);
+
+        LinearLayout loudRow = new LinearLayout(this);
+        loudRow.setOrientation(LinearLayout.HORIZONTAL);
+        TextView loudTitle = new TextView(this);
+        loudTitle.setText("Normalizar / Refuerzo de volumen");
+        loudTitle.setTextSize(13);
+        loudTitle.setTypeface(null, Typeface.BOLD);
+        loudTitle.setTextColor(cText);
+        loudRow.addView(loudTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final TextView loudVal = new TextView(this);
+        int curLoud = prefs.getLoudnessGainMb();
+        loudVal.setText("+" + String.format(Locale.US, "%.1f dB", curLoud / 100f));
+        loudVal.setTextSize(13);
+        loudVal.setTypeface(null, Typeface.BOLD);
+        loudVal.setTextColor(cGreen);
+        loudRow.addView(loudVal);
+        fxCard.addView(loudRow);
+
+        SeekBar loudSeek = new SeekBar(this);
+        loudSeek.setMax(1500);
+        loudSeek.setProgress(curLoud);
+        loudSeek.setEnabled(eqOn);
+        loudSeek.setPadding(dp(8), dp(8), dp(8), dp(10));
+        loudSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                loudVal.setText("+" + String.format(Locale.US, "%.1f dB", progress / 100f));
+                if (fromUser) {
+                    if (musicService != null) musicService.setLoudnessGainMb(progress);
+                    else prefs.setLoudnessGainMb(progress);
+                }
+            }
+        });
+        fxCard.addView(loudSeek);
+
+        LinearLayout compRow = new LinearLayout(this);
+        compRow.setOrientation(LinearLayout.HORIZONTAL);
+        compRow.setGravity(Gravity.CENTER_VERTICAL);
+        compRow.setPadding(0, dp(6), 0, dp(10));
+        LinearLayout compTexts = new LinearLayout(this);
+        compTexts.setOrientation(LinearLayout.VERTICAL);
+        TextView compTitle = new TextView(this);
+        compTitle.setText("Compresor dinámico");
+        compTitle.setTextSize(13);
+        compTitle.setTypeface(null, Typeface.BOLD);
+        compTitle.setTextColor(cText);
+        compTexts.addView(compTitle);
+        TextView compSub = new TextView(this);
+        compSub.setText(Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? "Equilibra partes suaves y fuertes (limitador suave)"
+                : "Requiere Android 9 o superior");
+        compSub.setTextSize(11);
+        compSub.setTextColor(cTextMuted);
+        compTexts.addView(compSub);
+        compRow.addView(compTexts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final Switch compSw = new Switch(this);
+        compSw.setChecked(prefs.isCompressorEnabled());
+        compSw.setEnabled(eqOn && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P);
+        compSw.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (musicService != null) musicService.setCompressorEnabled(compSw.isChecked());
+                else prefs.setCompressorEnabled(compSw.isChecked());
+            }
+        });
+        compRow.addView(compSw);
+        fxCard.addView(compRow);
+
+        TextView revTitle = new TextView(this);
+        revTitle.setText("Reverberación (acústica de sala)");
+        revTitle.setTextSize(13);
+        revTitle.setTypeface(null, Typeface.BOLD);
+        revTitle.setTextColor(cText);
+        revTitle.setPadding(0, dp(4), 0, dp(8));
+        fxCard.addView(revTitle);
+
+        HorizontalScrollView revScroll = new HorizontalScrollView(this);
+        revScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout revRow = new LinearLayout(this);
+        revRow.setOrientation(LinearLayout.HORIZONTAL);
+        String[] revNames = {"Ninguna", "Cuarto peq.", "Cuarto med.", "Cuarto gr.", "Sala media", "Auditorio", "Placa"};
+        short curRev = prefs.getReverbPreset();
+        for (short r = 0; r < revNames.length; r++) {
+            final short rIdx = r;
+            TextView rc = makeFilterChip(revNames[r], r == curRev);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rlp.rightMargin = dp(8);
+            rc.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (musicService != null) musicService.setReverbPreset(rIdx);
+                    else prefs.setReverbPreset(rIdx);
+                    renderEqualizerTab();
+                }
+            });
+            revRow.addView(rc, rlp);
+        }
+        revScroll.addView(revRow);
+        fxCard.addView(revScroll);
+        page.addView(fxCard, fxLp);
+
+        // Tarjeta de Sincronía de audio (ms) para letras y video
+        LinearLayout syncCard = new LinearLayout(this);
+        syncCard.setOrientation(LinearLayout.VERTICAL);
+        syncCard.setBackground(roundRect(cSurfaceAlt, 18, cBorder, Math.max(1, dp(0.75f))));
+        syncCard.setPadding(dp(16), dp(14), dp(16), dp(14));
+        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sLp.topMargin = dp(14);
+
+        LinearLayout syncHeader = new LinearLayout(this);
+        syncHeader.setOrientation(LinearLayout.HORIZONTAL);
+        TextView syncTitle = new TextView(this);
+        syncTitle.setText("Sincronía de audio (adelanto / atraso)");
+        syncTitle.setTextSize(14);
+        syncTitle.setTypeface(null, Typeface.BOLD);
+        syncTitle.setTextColor(cText);
+        syncHeader.addView(syncTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final TextView syncVal = new TextView(this);
+        int curDelay = prefs.getAudioDelayMs();
+        syncVal.setText((curDelay > 0 ? "+" : "") + curDelay + " ms");
+        syncVal.setTextSize(13);
+        syncVal.setTypeface(null, Typeface.BOLD);
+        syncVal.setTextColor(cPrimary);
+        syncHeader.addView(syncVal);
+        syncCard.addView(syncHeader);
+
+        final SeekBar syncSeek = new SeekBar(this);
+        syncSeek.setMax(1000); // 0 = -500ms, 500 = 0ms, 1000 = +500ms
+        syncSeek.setProgress(curDelay + 500);
+        syncSeek.setPadding(dp(8), dp(8), dp(8), dp(6));
+        syncSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                int ms = progress - 500;
+                syncVal.setText((ms > 0 ? "+" : "") + ms + " ms");
+                if (fromUser) prefs.setAudioDelayMs(ms);
+            }
+        });
+        syncCard.addView(syncSeek);
+
+        LinearLayout syncBtns = new LinearLayout(this);
+        syncBtns.setOrientation(LinearLayout.HORIZONTAL);
+        int[] deltas = {-50, 0, 50};
+        String[] dLabels = {"-50 ms", "0 ms (Normal)", "+50 ms"};
+        for (int i = 0; i < 3; i++) {
+            final int d = deltas[i];
+            TextView b = new TextView(this);
+            b.setText(dLabels[i]);
+            b.setGravity(Gravity.CENTER);
+            b.setTextSize(12);
+            b.setTypeface(null, Typeface.BOLD);
+            b.setTextColor(d == 0 ? cPrimary : cText);
+            b.setPadding(dp(6), dp(8), dp(6), dp(8));
+            b.setBackground(roundRect(cSurface, 12, cBorder, Math.max(1, dp(0.75f))));
+            b.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    int next = (d == 0) ? 0 : Math.max(-500, Math.min(500, prefs.getAudioDelayMs() + d));
+                    prefs.setAudioDelayMs(next);
+                    syncSeek.setProgress(next + 500);
+                }
+            });
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) blp.leftMargin = dp(8);
+            syncBtns.addView(b, blp);
+        }
+        syncCard.addView(syncBtns);
+        page.addView(syncCard, sLp);
 
         scroll.addView(page);
         contentFrame.addView(scroll);
@@ -1925,7 +2265,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         if (!prefs.isEqEnabled()) {
             eqStatusNote.setText("Apagado · Sonido original del archivo");
         } else if (musicService != null && musicService.getEqualizer() != null) {
-            eqStatusNote.setText("Activo · Desliza las barras para ajustar el sonido");
+            eqStatusNote.setText("Activo · Ecualizador, filtros y sonido 3D");
         } else {
             eqStatusNote.setText("Listo · Se activará al reproducir una canción");
         }
@@ -3218,6 +3558,16 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             }
         }));
 
+        if (musicService != null && musicService.getCurrentSong() != null && musicService.getCurrentSong().id == song.id) {
+            box.addView(makeMenuRow("🎧  Pista de audio", cText, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    dlg.dismiss();
+                    showAudioTrackDialog();
+                }
+            }));
+        }
+
         box.addView(makeMenuRow("✎  Renombrar canción", cText, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -3260,6 +3610,63 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             }
         });
         box.addView(cancel);
+
+        showRoundedDialog(dlg, box);
+    }
+
+    private void showAudioTrackDialog() {
+        if (musicService == null) return;
+        List<MusicService.TrackItem> tracks = musicService.getAudioTracks();
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(20), dp(20), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView title = new TextView(this);
+        title.setText("Pistas de audio");
+        title.setTextSize(18);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setTextColor(cText);
+        box.addView(title);
+
+        if (tracks.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("Este archivo contiene una sola pista de audio estándar.");
+            empty.setTextSize(13);
+            empty.setTextColor(cTextMuted);
+            empty.setPadding(0, dp(10), 0, dp(14));
+            box.addView(empty);
+        } else {
+            int active = musicService.getSelectedAudioTrack();
+            for (final MusicService.TrackItem ti : tracks) {
+                boolean isSel = (ti.index == active);
+                box.addView(makeMenuRow((isSel ? "✓  " : "🎧  ") + ti.label, isSel ? cGreen : cText, new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        boolean ok = musicService.selectAudioTrack(ti.index);
+                        Toast.makeText(MainActivity.this,
+                                ok ? "Pista cambiada: " + ti.label : "El archivo no permite cambiar esta pista",
+                                Toast.LENGTH_SHORT).show();
+                        dlg.dismiss();
+                    }
+                }));
+            }
+        }
+
+        TextView close = new TextView(this);
+        close.setText("Cerrar");
+        close.setGravity(Gravity.CENTER);
+        close.setTextSize(14);
+        close.setTypeface(null, Typeface.BOLD);
+        close.setTextColor(cTextMuted);
+        close.setPadding(dp(12), dp(10), dp(12), dp(4));
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); }
+        });
+        box.addView(close);
 
         showRoundedDialog(dlg, box);
     }
