@@ -20,7 +20,7 @@ import java.util.Map;
  */
 public class LibraryDb extends SQLiteOpenHelper {
     private static final String DB_NAME = "otbm_library.db";
-    private static final int DB_VERSION = 2;
+    private static final int DB_VERSION = 3;
 
     private static LibraryDb instance;
 
@@ -107,6 +107,7 @@ public class LibraryDb extends SQLiteOpenHelper {
                 + ")");
 
         createStreamsTable(db);
+        createBookmarksTable(db);
     }
 
     private void createStreamsTable(SQLiteDatabase db) {
@@ -119,9 +120,21 @@ public class LibraryDb extends SQLiteOpenHelper {
                 + ")");
     }
 
+    private void createBookmarksTable(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS bookmarks ("
+                + "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                + "song_id INTEGER,"
+                + "pos_ms INTEGER,"
+                + "note TEXT,"
+                + "created_at INTEGER"
+                + ")");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_bookmarks_song ON bookmarks(song_id)");
+    }
+
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
         createStreamsTable(db);
+        createBookmarksTable(db);
     }
 
     /**
@@ -452,6 +465,58 @@ public class LibraryDb extends SQLiteOpenHelper {
             if (c != null) c.close();
         }
         return res;
+    }
+
+    // ---- Marcadores con nota en canciones (v3.0) ----
+    public static class BookmarkItem {
+        public final long id;
+        public final long songId;
+        public final int posMs;
+        public final String note;
+        public final long createdAt;
+
+        public BookmarkItem(long id, long songId, int posMs, String note, long createdAt) {
+            this.id = id;
+            this.songId = songId;
+            this.posMs = posMs;
+            this.note = note;
+            this.createdAt = createdAt;
+        }
+    }
+
+    public List<BookmarkItem> loadBookmarks(long songId) {
+        List<BookmarkItem> res = new ArrayList<>();
+        Cursor c = null;
+        try {
+            SQLiteDatabase db = getReadableDatabase();
+            createBookmarksTable(db);
+            c = db.rawQuery("SELECT id, song_id, pos_ms, note, created_at FROM bookmarks "
+                    + "WHERE song_id=? ORDER BY pos_ms ASC", new String[]{String.valueOf(songId)});
+            while (c.moveToNext()) {
+                res.add(new BookmarkItem(c.getLong(0), c.getLong(1), c.getInt(2), c.getString(3), c.getLong(4)));
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return res;
+    }
+
+    public long addBookmark(long songId, int posMs, String note) {
+        SQLiteDatabase db = getWritableDatabase();
+        createBookmarksTable(db);
+        ContentValues cv = new ContentValues();
+        cv.put("song_id", songId);
+        cv.put("pos_ms", Math.max(0, posMs));
+        cv.put("note", (note == null || note.trim().isEmpty()) ? "Marcador" : note.trim());
+        cv.put("created_at", System.currentTimeMillis());
+        return db.insert("bookmarks", null, cv);
+    }
+
+    public void deleteBookmark(long id) {
+        try {
+            getWritableDatabase().delete("bookmarks", "id=?", new String[]{String.valueOf(id)});
+        } catch (Exception ignored) {}
     }
 
     public static long getDatabaseSizeBytes(Context ctx) {

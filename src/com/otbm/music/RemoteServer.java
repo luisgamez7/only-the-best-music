@@ -107,7 +107,17 @@ public class RemoteServer {
             String reqLine = in.readLine();
             if (reqLine == null || reqLine.isEmpty()) return;
             String[] parts = reqLine.split(" ");
+            String method = parts.length > 0 ? parts[0] : "GET";
             String path = parts.length > 1 ? parts[1] : "/";
+
+            // Lee encabezados HTTP para saber el tamaño de Content-Length en subidas
+            long contentLength = 0;
+            String hdrLine;
+            while ((hdrLine = in.readLine()) != null && !hdrLine.isEmpty()) {
+                if (hdrLine.toLowerCase().startsWith("content-length:")) {
+                    try { contentLength = Long.parseLong(hdrLine.substring(15).trim()); } catch (Exception ignored) {}
+                }
+            }
 
             if (path.startsWith("/api/")) {
                 if (!path.contains("pin=" + pin)) {
@@ -115,6 +125,14 @@ public class RemoteServer {
                     return;
                 }
                 MusicService ms = controller.getMusicService();
+                if ("POST".equalsIgnoreCase(method) && path.startsWith("/api/upload")) {
+                    handleUpload(s, path, contentLength);
+                    return;
+                }
+                if (path.startsWith("/api/download")) {
+                    handleDownload(s, ms, path);
+                    return;
+                }
                 if (path.startsWith("/api/cmd")) {
                     String cmd = queryParam(path, "c");
                     String idxStr = queryParam(path, "i");
@@ -144,6 +162,74 @@ public class RemoteServer {
         } finally {
             try { s.close(); } catch (Exception ignored) {}
         }
+    }
+
+    private void handleDownload(Socket s, MusicService ms, String path) throws Exception {
+        if (ms == null) {
+            sendResponse(s, "404 Not Found", "text/plain", "Sin servicio");
+            return;
+        }
+        String idxStr = queryParam(path, "i");
+        int idx = ms.getCurrentIndex();
+        if (idxStr != null) {
+            try { idx = Integer.parseInt(idxStr); } catch (Exception ignored) {}
+        }
+        List<Song> q = ms.getQueue();
+        if (idx < 0 || idx >= q.size()) {
+            sendResponse(s, "404 Not Found", "text/plain", "Cancion no encontrada");
+            return;
+        }
+        Song sg = q.get(idx);
+        java.io.File f = new java.io.File(sg.path);
+        if (!f.exists() || !f.canRead()) {
+            sendResponse(s, "404 Not Found", "text/plain", "Archivo no disponible");
+            return;
+        }
+        String safeName = f.getName().replaceAll("[\"\\r\\n]", "_");
+        String mime = ShareFileProvider.guessMimeType(f.getAbsolutePath(), "audio/mpeg");
+        String hdr = "HTTP/1.1 200 OK\r\nContent-Type: " + mime
+                + "\r\nContent-Disposition: attachment; filename=\"" + safeName + "\""
+                + "\r\nContent-Length: " + f.length()
+                + "\r\nConnection: close\r\n\r\n";
+        OutputStream os = s.getOutputStream();
+        os.write(hdr.getBytes(StandardCharsets.UTF_8));
+        try (java.io.FileInputStream fis = new java.io.FileInputStream(f)) {
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = fis.read(buf)) > 0) os.write(buf, 0, n);
+        }
+        os.flush();
+    }
+
+    private void handleUpload(Socket s, String path, long contentLength) throws Exception {
+        String rawName = queryParam(path, "name");
+        if (rawName == null || rawName.isEmpty()) rawName = "cancion_" + System.currentTimeMillis() + ".mp3";
+        try { rawName = java.net.URLDecoder.decode(rawName, "UTF-8"); } catch (Exception ignored) {}
+        String safe = rawName.replaceAll("[^a-zA-Z0-9áéíóúñÁÉÍÓÚÑ ._-]", "_").trim();
+        if (safe.isEmpty()) safe = "cancion_" + System.currentTimeMillis() + ".mp3";
+
+        java.io.File dir = new java.io.File(
+                android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_MUSIC),
+                "Recibidas_WiFi");
+        if (!dir.exists()) dir.mkdirs();
+        java.io.File dest = new java.io.File(dir, safe);
+
+        // Nota: usamos InputStream del socket directamente; para archivos enviados como cuerpo binario puro
+        java.io.InputStream is = s.getInputStream();
+        long remaining = contentLength;
+        try (java.io.FileOutputStream fos = new java.io.FileOutputStream(dest)) {
+            byte[] buf = new byte[16384];
+            while (remaining > 0) {
+                int r = is.read(buf, 0, (int) Math.min(buf.length, remaining));
+                if (r <= 0) break;
+                fos.write(buf, 0, r);
+                remaining -= r;
+            }
+        }
+        android.media.MediaScannerConnection.scanFile(ctx, new String[]{dest.getAbsolutePath()}, null, null);
+        controller.onRemoteCommand("uploaded:" + safe);
+        sendResponse(s, "200 OK", "application/json; charset=utf-8",
+                "{\"ok\":true,\"saved\":\"" + escJson(safe) + "\"}");
     }
 
     private void adjustVol(int dir) {
@@ -206,27 +292,29 @@ public class RemoteServer {
     private String buildHtmlPage() {
         return "<!doctype html><html lang='es'><head><meta charset='utf-8'>"
                 + "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-                + "<title>Only The Best Music — Control Remoto</title>"
+                + "<title>Only The Best Music — Remoto y Transferencia Wi-Fi</title>"
                 + "<style>body{font-family:system-ui,sans-serif;background:#111418;color:#f1f3f4;margin:0;padding:18px;text-align:center}"
-                + ".card{background:#1b2027;border-radius:18px;padding:18px;max-width:420px;margin:0 auto 14px}"
-                + "button{background:#1a73e8;color:#fff;border:0;border-radius:14px;padding:14px 16px;font-size:16px;font-weight:700;margin:4px;cursor:pointer}"
-                + "button.alt{background:#2a313b}.row{display:flex;justify-content:center;flex-wrap:wrap}"
-                + "input{padding:10px;border-radius:10px;border:1px solid #3c434d;background:#111418;color:#fff;width:120px;text-align:center;font-size:18px}"
-                + ".q{text-align:left;max-height:280px;overflow:auto}.qi{padding:10px;border-bottom:1px solid #2a313b;cursor:pointer}.qi.on{color:#34a853;font-weight:700}</style></head><body>"
+                + ".card{background:#1b2027;border-radius:18px;padding:18px;max-width:440px;margin:0 auto 14px}"
+                + "button{background:#1a73e8;color:#fff;border:0;border-radius:14px;padding:12px 14px;font-size:15px;font-weight:700;margin:4px;cursor:pointer}"
+                + "button.alt{background:#2a313b}.row{display:flex;justify-content:center;flex-wrap:wrap;align-items:center}"
+                + "input[type=text],input:not([type]){padding:10px;border-radius:10px;border:1px solid #3c434d;background:#111418;color:#fff;width:120px;text-align:center;font-size:18px}"
+                + ".q{text-align:left;max-height:280px;overflow:auto}.qi{display:flex;justify-content:space-between;align-items:center;padding:8px;border-bottom:1px solid #2a313b}.qi.on{color:#34a853;font-weight:700}.qt{flex:1;cursor:pointer;padding-right:8px}a.dl{color:#669df6;text-decoration:none;font-size:18px;padding:4px 8px}</style></head><body>"
                 + "<div class='card'><h2>Only The Best Music</h2><div id='pinBox'>PIN (ver en el teléfono): <input id='pin' maxlength='4' placeholder='0000'><button onclick='savePin()'>Entrar</button></div>"
                 + "<h3 id='title'>—</h3><div id='artist' style='color:#9aa0a6;margin-bottom:8px'></div><div id='time' style='font-size:13px;color:#34a853;margin-bottom:12px'>0:00 / 0:00</div>"
                 + "<div class='row'><button class='alt' onclick='cmd(\"rew\")'>-10s</button><button class='alt' onclick='cmd(\"prev\")'>⏮</button><button id='playBtn' onclick='cmd(\"toggle\")'>▶/⏸</button><button class='alt' onclick='cmd(\"next\")'>⏭</button><button class='alt' onclick='cmd(\"fwd\")'>+10s</button></div>"
                 + "<div class='row' style='margin-top:8px'><button class='alt' onclick='cmd(\"voldn\")'>🔉 Vol -</button><button class='alt' onclick='cmd(\"volup\")'>🔊 Vol +</button></div></div>"
-                + "<div class='card q'><b>Cola actual</b><div id='q'></div></div>"
+                + "<div class='card'><b>📤 Enviar música a este teléfono (sin cables ni pérdida)</b><br><br><input id='fileIn' type='file' accept='audio/*' multiple><br><button onclick='uploadFiles()'>Subir canciones por Wi-Fi</button><div id='upMsg' style='font-size:12px;color:#34a853;margin-top:8px'></div></div>"
+                + "<div class='card q'><b>Cola actual (toca para sonar · ⭳ para descargar original)</b><div id='q'></div></div>"
                 + "<script>let P=localStorage.getItem('otbm_pin')||'';if(P)document.getElementById('pin').value=P;"
                 + "function savePin(){P=document.getElementById('pin').value.trim();localStorage.setItem('otbm_pin',P);refresh();}"
                 + "function fmt(ms){let s=Math.max(0,Math.floor(ms/1000)),m=Math.floor(s/60);return m+':'+String(s%60).padStart(2,'0');}"
                 + "async function cmd(c,i){if(!P)return;await fetch('/api/cmd?pin='+P+'&c='+c+(i!==undefined?'&i='+i:''));refresh();}"
+                + "async function uploadFiles(){if(!P){alert('Escribe el PIN primero');return;}let fs=document.getElementById('fileIn').files;if(!fs.length)return;let m=document.getElementById('upMsg');for(let f of fs){m.textContent='Subiendo '+f.name+'...';let r=await fetch('/api/upload?pin='+P+'&name='+encodeURIComponent(f.name),{method:'POST',body:f});m.textContent=r.ok?'✓ Guardada en Music/Recibidas_WiFi: '+f.name:'Error subiendo '+f.name;}}"
                 + "async function refresh(){if(!P)return;let r=await fetch('/api/status?pin='+P);if(!r.ok)return;let d=await r.json();"
                 + "document.getElementById('title').textContent=d.title;document.getElementById('artist').textContent=d.artist;"
                 + "document.getElementById('time').textContent=fmt(d.pos)+' / '+fmt(d.dur);"
                 + "document.getElementById('playBtn').textContent=d.playing?'⏸':'▶';"
-                + "let qh='';for(let it of d.queue){qh+='<div class=\"qi '+(it.i===d.idx?'on':'')+'\" onclick=\"cmd(\\'play\\','+it.i+')\">'+(it.i+1)+'. '+it.t+'</div>';}"
+                + "let qh='';for(let it of d.queue){qh+='<div class=\"qi '+(it.i===d.idx?'on':'')+'\"><span class=\"qt\" onclick=\"cmd(\\'play\\','+it.i+')\">'+(it.i+1)+'. '+it.t+'</span><a class=\"dl\" href=\"/api/download?pin='+P+'&i='+it.i+'\" title=\"Descargar original\">⭳</a></div>';}"
                 + "document.getElementById('q').innerHTML=qh;}setInterval(refresh,1500);refresh();</script></body></html>";
     }
 }

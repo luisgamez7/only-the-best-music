@@ -316,4 +316,53 @@ public class Prefs {
         }
         ed.apply();
     }
+
+    // ---- Perfiles automáticos por salida (v3.0: speaker / wired / bt) ----
+    public boolean isAutoOutputProfileEnabled() {
+        return sp.getBoolean("auto_output_profile", false);
+    }
+
+    public void setAutoOutputProfileEnabled(boolean enabled) {
+        sp.edit().putBoolean("auto_output_profile", enabled).apply();
+    }
+
+    public boolean hasOutputProfile(String key) {
+        return sp.contains("prof_" + key + "_bands");
+    }
+
+    public void saveOutputProfile(String key, short[] bands, int bass, int virt, short reverb, int loudness, boolean comp) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < bands.length; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(bands[i]);
+        }
+        sp.edit()
+                .putString("prof_" + key + "_bands", sb.toString())
+                .putInt("prof_" + key + "_bass", bass)
+                .putInt("prof_" + key + "_virt", virt)
+                .putInt("prof_" + key + "_reverb", reverb)
+                .putInt("prof_" + key + "_loud", loudness)
+                .putBoolean("prof_" + key + "_comp", comp)
+                .apply();
+    }
+
+    public void applyOutputProfileToCurrentPrefs(String key, int defaultBandCount) {
+        if (!hasOutputProfile(key)) return;
+        String raw = sp.getString("prof_" + key + "_bands", "");
+        short[] res = new short[defaultBandCount];
+        if (raw != null && !raw.isEmpty()) {
+            String[] parts = raw.split(",");
+            for (int i = 0; i < defaultBandCount && i < parts.length; i++) {
+                try { res[i] = Short.parseShort(parts[i].trim()); } catch (Exception ignored) {}
+            }
+        }
+        saveEqBands(res);
+        setBassBoost(sp.getInt("prof_" + key + "_bass", 0));
+        setVirtualizer(sp.getInt("prof_" + key + "_virt", 0));
+        setReverbPreset((short) sp.getInt("prof_" + key + "_reverb", 0));
+        setLoudnessGainMb(sp.getInt("prof_" + key + "_loud", 0));
+        setCompressorEnabled(sp.getBoolean("prof_" + key + "_comp", false));
+        setEqPreset(-1);
+        setNamedEqPreset("");
+    }
 }

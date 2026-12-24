@@ -15,6 +15,7 @@ import android.graphics.PorterDuff;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.MediaScannerConnection;
+import android.media.RingtoneManager;
 import android.media.audiofx.Equalizer;
 import android.net.Uri;
 import android.os.Build;
@@ -171,6 +172,9 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     private ImageView dlgArtImage;
     private TextView dlgOnlyMarkedBtn, dlgRepeatBtn, dlgShuffleBtn;
     private TextView dlgSpeedBtn, dlgSleepBtn, dlgCrossfadeBtn, dlgGestureHud;
+    private TextView dlgAbBtn, dlgBookmarksBtn, dlgTrimBtn;
+    private Dialog carModeDialog;
+    private TextView carTitle, carArtist, carTime, carPlayBtn, carMarkBtn;
     private boolean showQueueInMarkedTab = false;
     private SeekBar dlgSeekBar;
     private boolean dlgSeeking = false;
@@ -1878,6 +1882,85 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         header.addView(eqSwitch);
         page.addView(header);
 
+        // v3.0 — Perfil automático por salida (Altavoz / Audífonos / Bluetooth)
+        final String outKey = musicService != null ? musicService.getCurrentOutputKey() : "speaker";
+        final String outLabel = musicService != null ? musicService.getCurrentOutputLabel() : "Altavoz";
+        LinearLayout profCard = new LinearLayout(this);
+        profCard.setOrientation(LinearLayout.VERTICAL);
+        profCard.setBackground(roundRect(cSurfaceAlt, 16, cBorder, Math.max(1, dp(0.75f))));
+        profCard.setPadding(dp(14), dp(12), dp(14), dp(12));
+        LinearLayout.LayoutParams pcLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pcLp.topMargin = dp(12);
+        pcLp.bottomMargin = dp(4);
+
+        LinearLayout profTop = new LinearLayout(this);
+        profTop.setOrientation(LinearLayout.HORIZONTAL);
+        profTop.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout profTextBox = new LinearLayout(this);
+        profTextBox.setOrientation(LinearLayout.VERTICAL);
+        TextView profTitle = new TextView(this);
+        profTitle.setText("🎧 Perfil automático por salida");
+        profTitle.setTextSize(14);
+        profTitle.setTypeface(null, Typeface.BOLD);
+        profTitle.setTextColor(cText);
+        profTextBox.addView(profTitle);
+
+        boolean hasSavedProf = prefs.hasOutputProfile(outKey);
+        TextView profSub = new TextView(this);
+        profSub.setText("Salida activa: " + outLabel
+                + (hasSavedProf ? " (perfil guardado ✓)" : " (sin perfil aún)"));
+        profSub.setTextSize(12);
+        profSub.setTextColor(hasSavedProf ? cGreen : cTextMuted);
+        profTextBox.addView(profSub);
+        profTop.addView(profTextBox, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final Switch profSw = new Switch(this);
+        profSw.setChecked(prefs.isAutoOutputProfileEnabled());
+        profSw.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                boolean on = profSw.isChecked();
+                prefs.setAutoOutputProfileEnabled(on);
+                Toast.makeText(MainActivity.this,
+                        on ? "Perfil automático activado" : "Perfil automático desactivado",
+                        Toast.LENGTH_SHORT).show();
+                if (on && musicService != null) {
+                    musicService.checkAudioOutputProfile(true);
+                }
+            }
+        });
+        profTop.addView(profSw);
+        profCard.addView(profTop);
+
+        TextView saveProfBtn = new TextView(this);
+        saveProfBtn.setText("💾 Guardar este ajuste para " + outLabel);
+        saveProfBtn.setTextSize(12);
+        saveProfBtn.setTypeface(null, Typeface.BOLD);
+        saveProfBtn.setTextColor(cPrimary);
+        saveProfBtn.setGravity(Gravity.CENTER);
+        saveProfBtn.setBackground(roundRect(cPrimarySoft, 12, 0, 0));
+        saveProfBtn.setPadding(dp(12), dp(9), dp(12), dp(9));
+        LinearLayout.LayoutParams spbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        spbLp.topMargin = dp(10);
+        saveProfBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (musicService != null) {
+                    musicService.saveCurrentAsOutputProfile(outKey);
+                    Toast.makeText(MainActivity.this,
+                            "Ajuste guardado para «" + outLabel + "» ✓", Toast.LENGTH_SHORT).show();
+                    renderEqualizerTab();
+                } else {
+                    Toast.makeText(MainActivity.this,
+                            "Reproduce una canción primero", Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+        profCard.addView(saveProfBtn, spbLp);
+        page.addView(profCard, pcLp);
+
         // Preajustes en español (Bloque 3 — Sonido)
         final String[] namedLabels = {"Plano", "Rock", "Pop", "Jazz", "Clásica", "Graves", "Electrónica", "Voz", "Metal", "Hip-Hop", "Acústico"};
         final short[][] namedCurves = {
@@ -2601,6 +2684,24 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         top.addView(topTitle, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        TextView carBtn = new TextView(this);
+        carBtn.setText("🚗");
+        carBtn.setTextSize(15);
+        carBtn.setGravity(Gravity.CENTER);
+        carBtn.setBackground(roundRect(cSurfaceAlt, 16, 0, 0));
+        carBtn.setPadding(dp(10), dp(7), dp(10), dp(7));
+        carBtn.setContentDescription("Modo Auto / Caminar");
+        LinearLayout.LayoutParams carBtnLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        carBtnLp.rightMargin = dp(8);
+        carBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openCarModeDialog();
+            }
+        });
+        top.addView(carBtn, carBtnLp);
+
         TextView eqShortcut = new TextView(this);
         eqShortcut.setText("🎚 EQ");
         eqShortcut.setTextSize(13);
@@ -2998,6 +3099,62 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
 
         root.addView(modes);
 
+        // v3.0 — Bucle A–B | Marcadores con nota | Recortar / Tono
+        LinearLayout v3Row = new LinearLayout(this);
+        v3Row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams v3Lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        v3Lp.topMargin = dp(8);
+
+        dlgAbBtn = makeModeToggle();
+        dlgAbBtn.setText("A–B");
+        dlgAbBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (musicService == null) return;
+                String msg = musicService.toggleLoopAB();
+                Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show();
+                updateAbButtonLabel();
+            }
+        });
+        v3Row.addView(dlgAbBtn, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        dlgBookmarksBtn = makeModeToggle();
+        dlgBookmarksBtn.setText("🔖 Marcadores");
+        dlgBookmarksBtn.setTextColor(cTextMuted);
+        dlgBookmarksBtn.setBackground(roundRect(cSurfaceAlt, 14, 0, 0));
+        LinearLayout.LayoutParams bmLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        bmLp.leftMargin = dp(8);
+        bmLp.rightMargin = dp(8);
+        dlgBookmarksBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (musicService != null && musicService.getCurrentSong() != null) {
+                    showBookmarksDialog(musicService.getCurrentSong());
+                }
+            }
+        });
+        v3Row.addView(dlgBookmarksBtn, bmLp);
+
+        dlgTrimBtn = makeModeToggle();
+        dlgTrimBtn.setText("✂ Recortar");
+        dlgTrimBtn.setTextColor(cTextMuted);
+        dlgTrimBtn.setBackground(roundRect(cSurfaceAlt, 14, 0, 0));
+        dlgTrimBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (musicService != null && musicService.getCurrentSong() != null) {
+                    showTrimDialog(musicService.getCurrentSong());
+                }
+            }
+        });
+        v3Row.addView(dlgTrimBtn, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        root.addView(v3Row, v3Lp);
+
         playerDialog.setContentView(root);
         updatePlayerDialogContent();
         playerDialog.show();
@@ -3068,6 +3225,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         }
 
         updateSleepButtonLabel();
+        updateAbButtonLabel();
 
         boolean onlyM = prefs.isOnlyMarked();
         dlgOnlyMarkedBtn.setText(onlyM ? "✓ Solo marcadas" : "Todas");
@@ -3086,6 +3244,25 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         dlgShuffleBtn.setBackground(roundRect(sh ? cPrimarySoft : cSurfaceAlt, 14, 0, 0));
 
         updatePlayerProgress();
+    }
+
+    private void updateAbButtonLabel() {
+        if (dlgAbBtn == null || musicService == null) return;
+        int a = musicService.getLoopA();
+        int b = musicService.getLoopB();
+        if (a >= 0 && b > a) {
+            dlgAbBtn.setText("🔁 " + formatMs(a) + "–" + formatMs(b));
+            dlgAbBtn.setTextColor(cGreen);
+            dlgAbBtn.setBackground(roundRect(cGreenSoft, 14, 0, 0));
+        } else if (a >= 0) {
+            dlgAbBtn.setText("A " + formatMs(a) + " → B?");
+            dlgAbBtn.setTextColor(cPrimary);
+            dlgAbBtn.setBackground(roundRect(cPrimarySoft, 14, 0, 0));
+        } else {
+            dlgAbBtn.setText("A–B");
+            dlgAbBtn.setTextColor(cTextMuted);
+            dlgAbBtn.setBackground(roundRect(cSurfaceAlt, 14, 0, 0));
+        }
     }
 
     private String formatSpeed(float spd) {
@@ -3157,7 +3334,9 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 dlgTotTime.setText(durText);
             }
             updateSleepButtonLabel();
+            updateAbButtonLabel();
         }
+        updateCarModeContent(cur, posText, durText);
 
         // Actualiza el tiempo en vivo directamente en la fila de la canción que suena
         if (activePlayingRowTimeTv != null && activePlayingRowSongId == cur.id) {
@@ -3852,6 +4031,24 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             }));
         }
 
+        if (song.id > 0 && song.path != null && !song.path.startsWith("http://") && !song.path.startsWith("https://")) {
+            box.addView(makeMenuRow("🔖  Marcadores con nota", cText, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    dlg.dismiss();
+                    showBookmarksDialog(song);
+                }
+            }));
+
+            box.addView(makeMenuRow("✂  Recortar / Tono de llamada", cGreen, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    dlg.dismiss();
+                    showTrimDialog(song);
+                }
+            }));
+        }
+
         box.addView(makeMenuRow("📁  Mover a otra carpeta", cText, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -4309,7 +4506,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         LinearLayout remTexts = new LinearLayout(this);
         remTexts.setOrientation(LinearLayout.VERTICAL);
         TextView remTitle = new TextView(this);
-        remTitle.setText("📱 Control remoto por Wi-Fi");
+        remTitle.setText("📱 Control remoto y envío por Wi-Fi");
         remTitle.setTextSize(15);
         remTitle.setTypeface(null, Typeface.BOLD);
         remTitle.setTextColor(cText);
@@ -4318,8 +4515,8 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         boolean remOn = remoteServer != null && remoteServer.isRunning();
         TextView remSub = new TextView(this);
         remSub.setText(remOn
-                ? "Abre en otro equipo: http://" + remoteServer.getLocalIp() + ":" + RemoteServer.PORT + "\nPIN de seguridad: " + remoteServer.getPin()
-                : "Apagado · Enciéndelo para controlar tu música desde una PC u otro teléfono en tu misma Wi-Fi.");
+                ? "Abre en tu PC u otro teléfono: http://" + remoteServer.getLocalIp() + ":" + RemoteServer.PORT + "\nPIN: " + remoteServer.getPin() + " · Controla, sube y descarga canciones sin cables ni perder calidad."
+                : "Apagado · Enciéndelo para controlar, subir o descargar canciones en calidad original por tu misma Wi-Fi.");
         remSub.setTextSize(12);
         remSub.setTextColor(remOn ? cGreen : cTextMuted);
         remTexts.addView(remSub);
@@ -4335,16 +4532,25 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                         remoteServer = new RemoteServer(MainActivity.this, new RemoteServer.Controller() {
                             @Override public MusicService getMusicService() { return musicService; }
                             @Override
-                            public void onRemoteCommand(String cmd) {
+                            public void onRemoteCommand(final String cmd) {
                                 runOnUiThread(new Runnable() {
-                                    @Override public void run() { updateMiniPlayer(); }
+                                    @Override
+                                    public void run() {
+                                        if (cmd != null && cmd.startsWith("uploaded:")) {
+                                            String fn = cmd.substring(9);
+                                            Toast.makeText(MainActivity.this,
+                                                    "Recibida por Wi-Fi: " + fn + " ✓", Toast.LENGTH_LONG).show();
+                                            loadSongsFromDevice();
+                                        }
+                                        updateMiniPlayer();
+                                    }
                                 });
                             }
                         });
                     }
                     remoteServer.start();
                     Toast.makeText(MainActivity.this,
-                            "Control remoto encendido (PIN: " + remoteServer.getPin() + ")", Toast.LENGTH_LONG).show();
+                            "Control y envío Wi-Fi encendido (PIN: " + remoteServer.getPin() + ")", Toast.LENGTH_LONG).show();
                 } else if (remoteServer != null) {
                     remoteServer.stop();
                     Toast.makeText(MainActivity.this, "Control remoto apagado", Toast.LENGTH_SHORT).show();
@@ -5566,6 +5772,19 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         box.addView(makeMenuRow("🗂  Auto-organizar en carpetas", cText, new View.OnClickListener() {
             @Override public void onClick(View v) { dlg.dismiss(); showAutoOrganizeDialog(); }
         }));
+        box.addView(makeMenuRow("🚗  Modo Auto / Caminar (botones gigantes)", cPrimary, new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); openCarModeDialog(); }
+        }));
+        box.addView(makeMenuRow("✂  Recortar / Tono de llamada (canción actual)", cGreen, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                if (musicService != null && musicService.getCurrentSong() != null) {
+                    showTrimDialog(musicService.getCurrentSong());
+                } else {
+                    Toast.makeText(MainActivity.this, "Reproduce una canción primero", Toast.LENGTH_SHORT).show();
+                }
+            }
+        }));
 
         TextView close = new TextView(this);
         close.setText("Cerrar");
@@ -6067,6 +6286,569 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 }
             }
         }).start();
+    }
+
+    // ---- v3.0: Marcadores con nota en cada canción ----
+    private void showBookmarksDialog(final Song song) {
+        if (song == null || song.id <= 0) return;
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(18), dp(20), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView t = new TextView(this);
+        t.setText("🔖 Marcadores · " + song.title);
+        t.setTextSize(16);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(cText);
+        t.setMaxLines(2);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        box.addView(t);
+
+        final int curPosMs = (musicService != null && musicService.getCurrentSong() != null
+                && musicService.getCurrentSong().id == song.id) ? Math.max(0, musicService.getCurrentPosition()) : 0;
+
+        TextView sub = new TextView(this);
+        sub.setText("Guarda momentos exactos (solo, coro, parte favorita) con una nota.");
+        sub.setTextSize(12);
+        sub.setTextColor(cTextMuted);
+        sub.setPadding(0, dp(3), 0, dp(10));
+        box.addView(sub);
+
+        final EditText noteInput = new EditText(this);
+        noteInput.setHint("Nota (ej: Coro favorito, minuto de guitarra…)");
+        noteInput.setTextColor(cText);
+        noteInput.setHintTextColor(cTextMuted);
+        noteInput.setBackground(roundRect(cSurfaceAlt, 12, cBorder, Math.max(1, dp(0.75f))));
+        noteInput.setPadding(dp(12), dp(10), dp(12), dp(10));
+        noteInput.setSingleLine(true);
+        box.addView(noteInput);
+
+        TextView addBtn = makeMenuRow("＋  Guardar marcador en " + formatMs(curPosMs), Color.WHITE, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                int pos = (musicService != null && musicService.getCurrentSong() != null
+                        && musicService.getCurrentSong().id == song.id)
+                        ? Math.max(0, musicService.getCurrentPosition()) : curPosMs;
+                String note = noteInput.getText() != null ? noteInput.getText().toString().trim() : "";
+                if (note.isEmpty()) note = "Momento " + formatMs(pos);
+                LibraryDb.get(MainActivity.this).addBookmark(song.id, pos, note);
+                Toast.makeText(MainActivity.this, "Marcador guardado en " + formatMs(pos) + " ✓", Toast.LENGTH_SHORT).show();
+                dlg.dismiss();
+                showBookmarksDialog(song);
+            }
+        });
+        addBtn.setGravity(Gravity.CENTER);
+        addBtn.setBackground(roundRect(cPrimary, 12, 0, 0));
+        LinearLayout.LayoutParams abLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        abLp.topMargin = dp(8);
+        abLp.bottomMargin = dp(10);
+        addBtn.setLayoutParams(abLp);
+        box.addView(addBtn);
+
+        List<LibraryDb.BookmarkItem> list = LibraryDb.get(this).loadBookmarks(song.id);
+        if (list.isEmpty()) {
+            TextView emp = new TextView(this);
+            emp.setText("Todavía no hay marcadores en esta canción.");
+            emp.setTextSize(13);
+            emp.setTextColor(cTextMuted);
+            emp.setPadding(0, dp(8), 0, dp(8));
+            box.addView(emp);
+        } else {
+            ScrollView sv = new ScrollView(this);
+            LinearLayout inner = new LinearLayout(this);
+            inner.setOrientation(LinearLayout.VERTICAL);
+            for (final LibraryDb.BookmarkItem bm : list) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setBackground(roundRect(cSurfaceAlt, 12, 0, 0));
+                row.setPadding(dp(12), dp(10), dp(10), dp(10));
+                LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rLp.bottomMargin = dp(6);
+
+                TextView jumpTv = new TextView(this);
+                jumpTv.setText("▶ " + formatMs(bm.posMs) + "  ·  " + bm.note);
+                jumpTv.setTextSize(14);
+                jumpTv.setTypeface(null, Typeface.BOLD);
+                jumpTv.setTextColor(cPrimary);
+                jumpTv.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        if (musicService != null) {
+                            if (musicService.getCurrentSong() == null || musicService.getCurrentSong().id != song.id) {
+                                List<Song> one = new ArrayList<>();
+                                one.add(song);
+                                musicService.playQueueAt(one, 0, bm.posMs, true);
+                            } else {
+                                musicService.seekTo(bm.posMs);
+                                if (!musicService.isPlaying()) musicService.resume();
+                            }
+                            Toast.makeText(MainActivity.this, "Saltando a " + formatMs(bm.posMs), Toast.LENGTH_SHORT).show();
+                        }
+                        dlg.dismiss();
+                    }
+                });
+                row.addView(jumpTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                TextView delTv = new TextView(this);
+                delTv.setText("🗑");
+                delTv.setTextSize(16);
+                delTv.setPadding(dp(10), dp(4), dp(6), dp(4));
+                delTv.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        LibraryDb.get(MainActivity.this).deleteBookmark(bm.id);
+                        dlg.dismiss();
+                        showBookmarksDialog(song);
+                    }
+                });
+                row.addView(delTv);
+                inner.addView(row, rLp);
+            }
+            sv.addView(inner);
+            box.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(200)));
+        }
+
+        TextView close = new TextView(this);
+        close.setText("Cerrar");
+        close.setGravity(Gravity.CENTER);
+        close.setTextSize(14);
+        close.setTypeface(null, Typeface.BOLD);
+        close.setTextColor(cTextMuted);
+        close.setPadding(dp(12), dp(10), dp(12), dp(4));
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); }
+        });
+        box.addView(close);
+        showRoundedDialog(dlg, box);
+    }
+
+    // ---- v3.0: Modo Auto / Caminar (alto contraste y botones gigantes) ----
+    private void openCarModeDialog() {
+        if (musicService == null || musicService.getCurrentSong() == null) {
+            Toast.makeText(this, "Reproduce una canción primero", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (carModeDialog != null && carModeDialog.isShowing()) return;
+
+        carModeDialog = new Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar);
+        Window cw = carModeDialog.getWindow();
+        if (cw != null) {
+            cw.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            cw.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+            int darkBg = Color.parseColor("#0B0E12");
+            cw.setStatusBarColor(darkBg);
+            cw.setNavigationBarColor(darkBg);
+            View d = cw.getDecorView();
+            d.setSystemUiVisibility(d.getSystemUiVisibility() & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+        }
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.parseColor("#0B0E12"));
+        root.setPadding(dp(18), dp(20), dp(18), dp(24));
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        TextView badge = new TextView(this);
+        badge.setText("🚗 MODO AUTO / CAMINAR");
+        badge.setTextSize(14);
+        badge.setTypeface(null, Typeface.BOLD);
+        badge.setTextColor(Color.parseColor("#8AB4F8"));
+        top.addView(badge, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView exitBtn = new TextView(this);
+        exitBtn.setText("SALIR ✕");
+        exitBtn.setTextSize(15);
+        exitBtn.setTypeface(null, Typeface.BOLD);
+        exitBtn.setTextColor(Color.WHITE);
+        exitBtn.setBackground(roundRect(Color.parseColor("#252B33"), 16, 0, 0));
+        exitBtn.setPadding(dp(16), dp(10), dp(16), dp(10));
+        exitBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { carModeDialog.dismiss(); }
+        });
+        top.addView(exitBtn);
+        root.addView(top);
+
+        LinearLayout info = new LinearLayout(this);
+        info.setOrientation(LinearLayout.VERTICAL);
+        info.setGravity(Gravity.CENTER);
+        carTitle = new TextView(this);
+        carTitle.setTextSize(28);
+        carTitle.setTypeface(null, Typeface.BOLD);
+        carTitle.setTextColor(Color.WHITE);
+        carTitle.setGravity(Gravity.CENTER);
+        carTitle.setMaxLines(2);
+        carTitle.setEllipsize(TextUtils.TruncateAt.END);
+        info.addView(carTitle);
+
+        carArtist = new TextView(this);
+        carArtist.setTextSize(18);
+        carArtist.setTextColor(Color.parseColor("#B0BAC5"));
+        carArtist.setGravity(Gravity.CENTER);
+        carArtist.setPadding(0, dp(8), 0, dp(12));
+        carArtist.setSingleLine(true);
+        carArtist.setEllipsize(TextUtils.TruncateAt.END);
+        info.addView(carArtist);
+
+        carTime = new TextView(this);
+        carTime.setTextSize(22);
+        carTime.setTypeface(null, Typeface.BOLD);
+        carTime.setTextColor(Color.parseColor("#81C995"));
+        carTime.setGravity(Gravity.CENTER);
+        info.addView(carTime);
+
+        root.addView(info, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // Fila 1 de botones gigantes: Anterior | Siguiente
+        LinearLayout row1 = new LinearLayout(this);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        TextView prevBtn = makeGiantCarBtn("⏮\nAnterior", Color.parseColor("#1E242C"), Color.WHITE);
+        prevBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (musicService != null) musicService.playPrevious();
+            }
+        });
+        LinearLayout.LayoutParams g1 = new LinearLayout.LayoutParams(0, dp(120), 1f);
+        g1.rightMargin = dp(8);
+        row1.addView(prevBtn, g1);
+
+        TextView nextBtn = makeGiantCarBtn("⏭\nSiguiente", Color.parseColor("#1E242C"), Color.WHITE);
+        nextBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (musicService != null) musicService.playNext(false);
+            }
+        });
+        LinearLayout.LayoutParams g2 = new LinearLayout.LayoutParams(0, dp(120), 1f);
+        g2.leftMargin = dp(8);
+        row1.addView(nextBtn, g2);
+        root.addView(row1);
+
+        // Fila 2 de botones gigantes: Play/Pausa | Marcar
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams r2Lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        r2Lp.topMargin = dp(14);
+
+        carPlayBtn = makeGiantCarBtn("⏸\nPausa", Color.parseColor("#1A73E8"), Color.WHITE);
+        carPlayBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (musicService != null) musicService.togglePlayPause();
+                updatePlayerProgress();
+            }
+        });
+        LinearLayout.LayoutParams g3 = new LinearLayout.LayoutParams(0, dp(140), 1.4f);
+        g3.rightMargin = dp(8);
+        row2.addView(carPlayBtn, g3);
+
+        carMarkBtn = makeGiantCarBtn("✓\nMarcar", Color.parseColor("#1E242C"), Color.parseColor("#81C995"));
+        carMarkBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (musicService != null && musicService.getCurrentSong() != null) {
+                    toggleMark(musicService.getCurrentSong().id);
+                    updatePlayerProgress();
+                }
+            }
+        });
+        LinearLayout.LayoutParams g4 = new LinearLayout.LayoutParams(0, dp(140), 1f);
+        g4.leftMargin = dp(8);
+        row2.addView(carMarkBtn, g4);
+        root.addView(row2, r2Lp);
+
+        carModeDialog.setContentView(root);
+        carModeDialog.show();
+        updatePlayerProgress();
+    }
+
+    private TextView makeGiantCarBtn(String text, int bg, int fg) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(22);
+        tv.setTypeface(null, Typeface.BOLD);
+        tv.setTextColor(fg);
+        tv.setGravity(Gravity.CENTER);
+        tv.setBackground(roundRect(bg, 26, Color.parseColor("#303842"), Math.max(1, dp(1))));
+        return tv;
+    }
+
+    private void updateCarModeContent(Song cur, String posText, String durText) {
+        if (carModeDialog == null || !carModeDialog.isShowing() || cur == null || musicService == null) return;
+        if (carTitle != null) carTitle.setText(cur.title);
+        if (carArtist != null) carArtist.setText(cur.artist + " · " + cur.album);
+        if (carTime != null) carTime.setText(posText + "  /  " + durText);
+        if (carPlayBtn != null) {
+            boolean p = musicService.isPlaying();
+            carPlayBtn.setText(p ? "⏸\nPausa" : "▶\nSonar");
+        }
+        if (carMarkBtn != null) {
+            boolean mk = isMarked(cur.id);
+            carMarkBtn.setText(mk ? "✓\nMarcada" : "○\nMarcar");
+            carMarkBtn.setBackground(roundRect(mk ? Color.parseColor("#1D3D2B") : Color.parseColor("#1E242C"),
+                    26, mk ? Color.parseColor("#81C995") : Color.parseColor("#303842"), Math.max(1, dp(1))));
+        }
+    }
+
+    // ---- v3.0: Recortador de audio y creador de tonos de llamada offline ----
+    private void showTrimDialog(final Song song) {
+        if (song == null) return;
+        final int totalMs = Math.max(2000, (int) song.durationMs);
+        final int[] startMs = {0};
+        final int[] endMs = {Math.min(totalMs, 30000)};
+
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(18), dp(20), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView t = new TextView(this);
+        t.setText("✂ Recortar / Tono de llamada");
+        t.setTextSize(17);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(cText);
+        box.addView(t);
+
+        TextView sub = new TextView(this);
+        sub.setText(song.title + "\nSe guarda en Music/Ringtones sin borrar tu canción original.");
+        sub.setTextSize(12);
+        sub.setTextColor(cTextMuted);
+        sub.setPadding(0, dp(3), 0, dp(12));
+        box.addView(sub);
+
+        final TextView rangeTv = new TextView(this);
+        rangeTv.setTextSize(14);
+        rangeTv.setTypeface(null, Typeface.BOLD);
+        rangeTv.setTextColor(cPrimary);
+        rangeTv.setGravity(Gravity.CENTER);
+        rangeTv.setPadding(0, dp(4), 0, dp(8));
+        box.addView(rangeTv);
+
+        final Runnable refreshRange = new Runnable() {
+            @Override
+            public void run() {
+                int len = Math.max(0, endMs[0] - startMs[0]);
+                rangeTv.setText("Inicio: " + formatMs(startMs[0]) + "  →  Fin: " + formatMs(endMs[0])
+                        + "  (" + (len / 1000) + " s)");
+            }
+        };
+        refreshRange.run();
+
+        final SeekBar startSeek = new SeekBar(this);
+        startSeek.setMax(totalMs);
+        startSeek.setProgress(startMs[0]);
+        final SeekBar endSeek = new SeekBar(this);
+        endSeek.setMax(totalMs);
+        endSeek.setProgress(endMs[0]);
+
+        TextView l1 = new TextView(this);
+        l1.setText("Punto de inicio:");
+        l1.setTextSize(12);
+        l1.setTextColor(cTextMuted);
+        box.addView(l1);
+        startSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                startMs[0] = Math.min(p, Math.max(0, endMs[0] - 1000));
+                if (fromUser && p != startMs[0]) sb.setProgress(startMs[0]);
+                refreshRange.run();
+            }
+            @Override public void onStartTrackingTouch(SeekBar sb) {}
+            @Override public void onStopTrackingTouch(SeekBar sb) {}
+        });
+        box.addView(startSeek);
+
+        TextView l2 = new TextView(this);
+        l2.setText("Punto final:");
+        l2.setTextSize(12);
+        l2.setTextColor(cTextMuted);
+        l2.setPadding(0, dp(8), 0, 0);
+        box.addView(l2);
+        endSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                endMs[0] = Math.max(p, Math.min(totalMs, startMs[0] + 1000));
+                if (fromUser && p != endMs[0]) sb.setProgress(endMs[0]);
+                refreshRange.run();
+            }
+            @Override public void onStartTrackingTouch(SeekBar sb) {}
+            @Override public void onStopTrackingTouch(SeekBar sb) {}
+        });
+        box.addView(endSeek);
+
+        LinearLayout curBtns = new LinearLayout(this);
+        curBtns.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams cbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cbLp.topMargin = dp(8);
+        cbLp.bottomMargin = dp(12);
+
+        TextView useCurA = makeModeToggle();
+        useCurA.setText("Inicio = pos. actual");
+        useCurA.setTextColor(cPrimary);
+        useCurA.setBackground(roundRect(cPrimarySoft, 12, 0, 0));
+        useCurA.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (musicService != null) {
+                    int p = Math.min(musicService.getCurrentPosition(), Math.max(0, endMs[0] - 1000));
+                    startMs[0] = Math.max(0, p);
+                    startSeek.setProgress(startMs[0]);
+                    refreshRange.run();
+                }
+            }
+        });
+        LinearLayout.LayoutParams u1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        u1.rightMargin = dp(6);
+        curBtns.addView(useCurA, u1);
+
+        TextView useCurB = makeModeToggle();
+        useCurB.setText("Fin = pos. actual");
+        useCurB.setTextColor(cPrimary);
+        useCurB.setBackground(roundRect(cPrimarySoft, 12, 0, 0));
+        useCurB.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (musicService != null) {
+                    int p = Math.max(musicService.getCurrentPosition(), Math.min(totalMs, startMs[0] + 1000));
+                    endMs[0] = Math.min(totalMs, p);
+                    endSeek.setProgress(endMs[0]);
+                    refreshRange.run();
+                }
+            }
+        });
+        LinearLayout.LayoutParams u2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        u2.leftMargin = dp(6);
+        curBtns.addView(useCurB, u2);
+        box.addView(curBtns, cbLp);
+
+        TextView cutBtn = makeMenuRow("✂  Guardar recorte en Music/Ringtones", Color.WHITE, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dlg.dismiss();
+                Toast.makeText(MainActivity.this, "Recortando audio…", Toast.LENGTH_SHORT).show();
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            final AudioTrimmer.TrimResult res = AudioTrimmer.trim(
+                                    MainActivity.this, song, startMs[0], endMs[0]);
+                            runOnUiThread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    showTrimDoneDialog(res);
+                                }
+                            });
+                        } catch (final Exception e) {
+                            AppLog.log(MainActivity.this, "Trimmer", "Error: " + e.getMessage());
+                            runOnUiThread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    Toast.makeText(MainActivity.this,
+                                            "No se pudo recortar: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                                }
+                            });
+                        }
+                    }
+                }).start();
+            }
+        });
+        cutBtn.setGravity(Gravity.CENTER);
+        cutBtn.setBackground(roundRect(cGreen, 12, 0, 0));
+        box.addView(cutBtn);
+
+        TextView cancel = new TextView(this);
+        cancel.setText("Cancelar");
+        cancel.setGravity(Gravity.CENTER);
+        cancel.setTextSize(14);
+        cancel.setTextColor(cTextMuted);
+        cancel.setPadding(dp(12), dp(8), dp(12), dp(4));
+        cancel.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); }
+        });
+        box.addView(cancel);
+        showRoundedDialog(dlg, box);
+    }
+
+    private void showTrimDoneDialog(final AudioTrimmer.TrimResult res) {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(18), dp(20), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView t = new TextView(this);
+        t.setText("✓ Recorte listo");
+        t.setTextSize(18);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(cGreen);
+        box.addView(t);
+
+        TextView sub = new TextView(this);
+        sub.setText("Guardado en:\n" + res.displayPath);
+        sub.setTextSize(13);
+        sub.setTextColor(cTextMuted);
+        sub.setPadding(0, dp(4), 0, dp(12));
+        box.addView(sub);
+
+        box.addView(makeMenuRow("🔔  Poner como tono de llamada", cPrimary, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.System.canWrite(MainActivity.this)) {
+                    Toast.makeText(MainActivity.this,
+                            "Activa «Modificar ajustes del sistema» y vuelve a intentarlo.", Toast.LENGTH_LONG).show();
+                    try {
+                        Intent i = new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS);
+                        i.setData(Uri.parse("package:" + getPackageName()));
+                        startActivity(i);
+                    } catch (Exception ignored) {}
+                    return;
+                }
+                try {
+                    RingtoneManager.setActualDefaultRingtoneUri(
+                            MainActivity.this, RingtoneManager.TYPE_RINGTONE, res.uri);
+                    Toast.makeText(MainActivity.this, "¡Tono de llamada configurado! 🔔", Toast.LENGTH_LONG).show();
+                    dlg.dismiss();
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this,
+                            "No se pudo cambiar el tono: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                }
+            }
+        }));
+
+        box.addView(makeMenuRow("📤  Compartir clip", cGreen, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dlg.dismiss();
+                try {
+                    Intent si = new Intent(Intent.ACTION_SEND);
+                    si.setType(res.fileName.endsWith(".mp3") ? "audio/mpeg" : "audio/mp4");
+                    si.putExtra(Intent.EXTRA_STREAM, res.uri);
+                    si.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivity(Intent.createChooser(si, "Compartir clip con…"));
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this, "No se pudo compartir", Toast.LENGTH_SHORT).show();
+                }
+            }
+        }));
+
+        TextView close = new TextView(this);
+        close.setText("Listo");
+        close.setGravity(Gravity.CENTER);
+        close.setTextSize(14);
+        close.setTypeface(null, Typeface.BOLD);
+        close.setTextColor(cTextMuted);
+        close.setPadding(dp(12), dp(8), dp(12), dp(4));
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); loadSongsFromDevice(); }
+        });
+        box.addView(close);
+        showRoundedDialog(dlg, box);
     }
 
     private TextView makeMenuRow(String text, int color, View.OnClickListener listener) {

@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.otbm.music"
-    android:versionCode="16"
-    android:versionName="2.10">
+    android:versionCode="17"
+    android:versionName="3.0">
 
     <!-- Compatible desde Android 8.0 hasta Android 14/15/16 (incluye Infinix Hot 20 y Android TV) -->
     <uses-sdk
@@ -20,11 +20,14 @@
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
 
-    <!-- Permisos de red añadidos en Bloque 5 (streams, radio, DLNA/FTP, Cast TV y control remoto Wi-Fi) -->
+    <!-- Permisos de red (streams, DLNA/FTP, Cast TV, buscar actualizaciones y transferencia Wi-Fi) -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+
+    <!-- Permiso opcional para fijar tonos de llamada recortados desde la app -->
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
 
     <!-- Permisos para seguir escuchando música con la pantalla apagada y mostrar controles -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

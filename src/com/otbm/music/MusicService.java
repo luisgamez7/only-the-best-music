@@ -5,6 +5,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.bluetooth.BluetoothDevice;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -12,6 +13,7 @@ import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
@@ -108,6 +110,25 @@ public class MusicService extends Service implements
     private long sleepDeadlineMs = 0;
     private boolean sleepAtEndOfTrack = false;
 
+    // Bucle A–B (v3.0)
+    private int loopStartMs = -1;
+    private int loopEndMs = -1;
+
+    // Detección de salida de audio (v3.0: speaker / wired / bt)
+    private String lastOutputKey = "speaker";
+    private boolean outputReceiverRegistered = false;
+    private final BroadcastReceiver outputChangeReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            handler.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    checkAudioOutputProfile(true);
+                }
+            }, 600);
+        }
+    };
+
     // Pausa automática al desconectar auriculares o Bluetooth
     private final BroadcastReceiver noisyReceiver = new BroadcastReceiver() {
         @Override
@@ -132,6 +153,12 @@ public class MusicService extends Service implements
             if (isPlaying() && tickCount % 15 == 0) {
                 persistCurrentPosition();
             }
+            if (isPlayingNow && loopStartMs >= 0 && loopEndMs > loopStartMs + 300) {
+                int pos = getCurrentPosition();
+                if (pos >= loopEndMs) {
+                    seekTo(loopStartMs);
+                }
+            }
             handleSleepTimerTick();
             handleTransitionTick();
             handler.postDelayed(this, 200);
@@ -151,6 +178,16 @@ public class MusicService extends Service implements
             noisyRegistered = true;
         } catch (Exception ignored) {}
 
+        try {
+            IntentFilter outFilter = new IntentFilter();
+            outFilter.addAction(Intent.ACTION_HEADSET_PLUG);
+            outFilter.addAction(BluetoothDevice.ACTION_ACL_CONNECTED);
+            outFilter.addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED);
+            registerReceiver(outputChangeReceiver, outFilter);
+            outputReceiverRegistered = true;
+        } catch (Exception ignored) {}
+        lastOutputKey = getCurrentOutputKey();
+
         mediaSession = new MediaSession(this, "OnlyTheBestMusic");
         mediaSession.setCallback(new MediaSession.Callback() {
             @Override public void onPlay() { resume(); }
@@ -163,6 +200,7 @@ public class MusicService extends Service implements
         mediaSession.setActive(true);
 
         initPlayer();
+        checkAudioOutputProfile(false);
         handler.postDelayed(monitorTask, 200);
     }
 
@@ -777,6 +815,8 @@ public class MusicService extends Service implements
         if (autoStart && !requestAudioFocus()) return;
 
         releaseNextPlayer();
+        loopStartMs = -1;
+        loopEndMs = -1;
         pendingSeekMs = Math.max(0, startPosMs);
         autoStartOnPrepared = autoStart;
 
@@ -1506,6 +1546,113 @@ public class MusicService extends Service implements
         return sb.toString();
     }
 
+    // ---- Bucle A–B (v3.0) ----
+    public int getLoopA() {
+        return loopStartMs;
+    }
+
+    public int getLoopB() {
+        return loopEndMs;
+    }
+
+    public void clearLoopAB() {
+        loopStartMs = -1;
+        loopEndMs = -1;
+        notifyListeners();
+    }
+
+    /** Cicla: desactivado -> fija A -> fija B -> desactiva. */
+    public String toggleLoopAB() {
+        if (!isPrepared || player == null) return "Reproduce una canción primero";
+        int pos = Math.max(0, getCurrentPosition());
+        if (loopStartMs < 0) {
+            loopStartMs = pos;
+            loopEndMs = -1;
+            notifyListeners();
+            return "Punto A fijado. Toca A–B de nuevo para fijar el punto B.";
+        } else if (loopEndMs < 0) {
+            if (pos <= loopStartMs + 500) {
+                return "Avanza un poco más para fijar el punto B";
+            }
+            loopEndMs = pos;
+            seekTo(loopStartMs);
+            notifyListeners();
+            return "Bucle A–B activo";
+        } else {
+            loopStartMs = -1;
+            loopEndMs = -1;
+            notifyListeners();
+            return "Bucle A–B desactivado";
+        }
+    }
+
+    // ---- Perfiles automáticos por salida (v3.0) ----
+    public String getCurrentOutputKey() {
+        if (audioManager != null) {
+            try {
+                AudioDeviceInfo[] devs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
+                boolean hasWired = false;
+                for (AudioDeviceInfo d : devs) {
+                    int t = d.getType();
+                    if (t == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                            || t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                            || (Build.VERSION.SDK_INT >= 31 && (t == AudioDeviceInfo.TYPE_BLE_HEADSET
+                            || t == AudioDeviceInfo.TYPE_BLE_SPEAKER))) {
+                        return "bt";
+                    }
+                    if (t == AudioDeviceInfo.TYPE_WIRED_HEADSET
+                            || t == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                            || t == AudioDeviceInfo.TYPE_USB_HEADSET
+                            || t == AudioDeviceInfo.TYPE_USB_DEVICE) {
+                        hasWired = true;
+                    }
+                }
+                if (hasWired) return "wired";
+            } catch (Exception ignored) {}
+        }
+        return "speaker";
+    }
+
+    public String getCurrentOutputLabel() {
+        String k = getCurrentOutputKey();
+        if ("bt".equals(k)) return "Bluetooth";
+        if ("wired".equals(k)) return "Audífonos";
+        return "Altavoz";
+    }
+
+    public void saveCurrentAsOutputProfile(String key) {
+        short num = 5;
+        if (equalizer != null) {
+            try { num = equalizer.getNumberOfBands(); } catch (Exception ignored) {}
+        }
+        short[] cur = prefs.loadEqBands(num);
+        if (equalizer != null) {
+            try {
+                for (short i = 0; i < num; i++) cur[i] = equalizer.getBandLevel(i);
+            } catch (Exception ignored) {}
+        }
+        prefs.saveOutputProfile(key, cur, prefs.getBassBoost(), prefs.getVirtualizer(),
+                prefs.getReverbPreset(), prefs.getLoudnessGainMb(), prefs.isCompressorEnabled());
+    }
+
+    public void checkAudioOutputProfile(boolean notifyUser) {
+        String now = getCurrentOutputKey();
+        boolean changed = !now.equals(lastOutputKey);
+        lastOutputKey = now;
+        if (prefs.isAutoOutputProfileEnabled() && prefs.hasOutputProfile(now)) {
+            short num = 5;
+            if (equalizer != null) {
+                try { num = equalizer.getNumberOfBands(); } catch (Exception ignored) {}
+            }
+            prefs.applyOutputProfileToCurrentPrefs(now, num);
+            applySavedEq();
+            if (notifyUser && changed) {
+                emitMessage("Perfil de sonido aplicado: " + getCurrentOutputLabel());
+            }
+        }
+        if (changed) notifyListeners();
+    }
+
     public void stopAndHideNotification() {
         persistCurrentPosition();
         pause();
@@ -1521,6 +1668,10 @@ public class MusicService extends Service implements
         if (noisyRegistered) {
             try { unregisterReceiver(noisyReceiver); } catch (Exception ignored) {}
             noisyRegistered = false;
+        }
+        if (outputReceiverRegistered) {
+            try { unregisterReceiver(outputChangeReceiver); } catch (Exception ignored) {}
+            outputReceiverRegistered = false;
         }
         releaseNextPlayer();
         releasePlayerAndFx();
