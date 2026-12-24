@@ -89,6 +89,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     private static final int MODE_PLAYLISTS = 6;
     private static final int MODE_HISTORY = 7;
     private static final int MODE_NETWORK = 8;
+    private static final int MODE_VIDEOS = 9;
 
     // Paleta dinámica (Claro estilo Google Files / Oscuro cómodo)
     private int cBg, cSurface, cSurfaceAlt, cBorder, cText, cTextMuted, cPrimary, cPrimarySoft, cGreen, cGreenSoft;
@@ -1061,6 +1062,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         addExploreModeChip(modeRow, "Listas (" + playlists.size() + ")", MODE_PLAYLISTS, true);
         addExploreModeChip(modeRow, "Historial", MODE_HISTORY, true);
         addExploreModeChip(modeRow, "🌐 Red / Radio", MODE_NETWORK, true);
+        addExploreModeChip(modeRow, "🎬 Videos", MODE_VIDEOS, true);
 
         exploreChipMarked = makeFilterChip("Marcadas (" + markedIds.size() + ")", false);
         LinearLayout.LayoutParams cmLp = new LinearLayout.LayoutParams(
@@ -1327,6 +1329,11 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             emptyTextView.setVisibility(playlists.isEmpty() ? View.VISIBLE : View.GONE);
         } else if (exploreMode == MODE_NETWORK) {
             page.addView(buildNetworkPanel(), new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            contentFrame.addView(page);
+            return;
+        } else if (exploreMode == MODE_VIDEOS) {
+            page.addView(buildVideosPanel(), new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
             contentFrame.addView(page);
             return;
@@ -4594,6 +4601,109 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 }
             }
         }).start();
+    }
+
+    // ---- Bloque 6: Videos locales y soporte TV ----
+    private View buildVideosPanel() {
+        ScrollView sv = new ScrollView(this);
+        sv.setBackgroundColor(cBg);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(16), dp(8), dp(16), dp(28));
+
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.READ_MEDIA_VIDEO") != PackageManager.PERMISSION_GRANTED) {
+            TextView permBtn = makeMenuRow("🔓  Permitir leer videos locales", Color.WHITE, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    requestPermissions(new String[]{"android.permission.READ_MEDIA_VIDEO"}, REQ_STORAGE);
+                }
+            });
+            permBtn.setGravity(Gravity.CENTER);
+            permBtn.setBackground(roundRect(cPrimary, 14, 0, 0));
+            col.addView(permBtn);
+            sv.addView(col);
+            return sv;
+        }
+
+        List<VideoItem> videos = VideoItem.scanAll(this);
+        TextView hdr = new TextView(this);
+        hdr.setText("Videos locales (" + videos.size() + ") · MP4, MKV, AVI, MOV, TS, M2TS, WebM");
+        hdr.setTextSize(12);
+        hdr.setTextColor(cTextMuted);
+        hdr.setPadding(0, 0, 0, dp(10));
+        col.addView(hdr);
+
+        if (videos.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("No se encontraron videos en el teléfono.\nCuando tengas videos en Files (MP4, MKV, AVI, MOV, TS, M2TS o WebM), aparecerán aquí.");
+            empty.setTextSize(14);
+            empty.setTextColor(cTextMuted);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(dp(16), dp(36), dp(16), dp(20));
+            col.addView(empty);
+        } else {
+            for (final VideoItem vItem : videos) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setBackground(roundRect(cSurfaceAlt, 14, cBorder, Math.max(1, dp(0.5f))));
+                row.setPadding(dp(12), dp(10), dp(12), dp(10));
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rlp.bottomMargin = dp(8);
+
+                TextView icon = new TextView(this);
+                icon.setText(vItem.isIso() ? "💿" : "🎬");
+                icon.setTextSize(20);
+                icon.setGravity(Gravity.CENTER);
+                icon.setBackground(roundRect(cPrimarySoft, 10, 0, 0));
+                LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(44), dp(44));
+                ilp.rightMargin = dp(12);
+                row.addView(icon, ilp);
+
+                LinearLayout info = new LinearLayout(this);
+                info.setOrientation(LinearLayout.VERTICAL);
+                TextView title = new TextView(this);
+                title.setText(vItem.title);
+                title.setTextSize(14);
+                title.setTypeface(null, Typeface.BOLD);
+                title.setTextColor(cText);
+                title.setSingleLine(true);
+                title.setEllipsize(TextUtils.TruncateAt.END);
+                info.addView(title);
+
+                String res = vItem.getResolutionLabel();
+                String ext = vItem.extension.isEmpty() ? "" : " · " + vItem.extension.toUpperCase(Locale.ROOT);
+                TextView meta = new TextView(this);
+                meta.setText(vItem.folder + " · " + vItem.getFormattedDuration() + (res.isEmpty() ? "" : " · " + res) + ext);
+                meta.setTextSize(11);
+                meta.setTextColor(cTextMuted);
+                info.addView(meta);
+                row.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                row.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        if (vItem.isIso()) {
+                            Toast.makeText(MainActivity.this,
+                                    "Los archivos ISO de DVD requieren integrar LibVLC para reproducir menús y video.",
+                                    Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        if (musicService != null && musicService.isPlaying()) musicService.pause();
+                        Intent vi = new Intent(MainActivity.this, VideoPlayerActivity.class);
+                        vi.putExtra("id", vItem.id);
+                        vi.putExtra("title", vItem.title);
+                        vi.putExtra("path", vItem.path);
+                        vi.putExtra("uri", vItem.contentUri != null ? vItem.contentUri.toString() : "");
+                        startActivity(vi);
+                    }
+                });
+                col.addView(row, rlp);
+            }
+        }
+        sv.addView(col);
+        return sv;
     }
 
     private TextView makeMenuRow(String text, int color, View.OnClickListener listener) {
