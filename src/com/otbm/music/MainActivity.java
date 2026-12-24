@@ -73,6 +73,8 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     private static final int REQ_MOVE_FILES = 302;
     private static final int REQ_IMPORT_PLAYLIST = 303;
     private static final int REQ_EXPORT_PLAYLIST = 304;
+    private static final int REQ_PICK_LRC = 305;
+    private static final int REQ_PICK_SUB = 306;
 
     private static final int TAB_EXPLORE = 0;
     private static final int TAB_MARKED = 1;
@@ -157,6 +159,17 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     private boolean showQueueInMarkedTab = false;
     private SeekBar dlgSeekBar;
     private boolean dlgSeeking = false;
+
+    // Referencias para el diálogo de letras sincronizadas (Bloque 4)
+    private Dialog lyricsDialog;
+    private LyricsParser.Result activeLyrics;
+    private long activeLyricsSongId = -1;
+    private int activeLyricLineIdx = -1;
+    private ScrollView lyricsScrollView;
+    private List<TextView> lyricsLineViews = new ArrayList<>();
+    private final Map<Long, LyricsParser.Result> manualLyricsCache = new HashMap<>();
+    private final Map<Long, List<SubtitleParser.Cue>> manualSubCache = new HashMap<>();
+    private long pendingPickerSongId = -1;
 
     // Referencias del ecualizador gráfico
     private Switch eqSwitch;
@@ -255,6 +268,10 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             importPlaylistFromUri(data.getData());
         } else if (requestCode == REQ_EXPORT_PLAYLIST && resultCode == RESULT_OK && data != null && data.getData() != null) {
             exportPlaylistToUri(data.getData());
+        } else if (requestCode == REQ_PICK_LRC && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            loadExternalLrcFromUri(data.getData(), pendingPickerSongId);
+        } else if (requestCode == REQ_PICK_SUB && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            loadExternalSubtitleFromUri(data.getData(), pendingPickerSongId);
         }
     }
 
@@ -2546,6 +2563,24 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         titleRow.addView(dlgTitle, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        TextView dlgLyricsBtn = new TextView(this);
+        dlgLyricsBtn.setText("📝");
+        dlgLyricsBtn.setTextSize(18);
+        dlgLyricsBtn.setGravity(Gravity.CENTER);
+        dlgLyricsBtn.setBackground(roundRect(cPrimarySoft, 18, 0, 0));
+        dlgLyricsBtn.setContentDescription("Letras sincronizadas");
+        LinearLayout.LayoutParams lyLp = new LinearLayout.LayoutParams(dp(42), dp(42));
+        lyLp.leftMargin = dp(8);
+        dlgLyricsBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (musicService != null && musicService.getCurrentSong() != null) {
+                    showLyricsDialog(musicService.getCurrentSong());
+                }
+            }
+        });
+        titleRow.addView(dlgLyricsBtn, lyLp);
+
         TextView dlgRenameBtn = new TextView(this);
         dlgRenameBtn.setText("⋮");
         dlgRenameBtn.setTextSize(22);
@@ -2926,6 +2961,10 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         // Actualiza el tiempo en vivo directamente en la fila de la canción que suena
         if (activePlayingRowTimeTv != null && activePlayingRowSongId == cur.id) {
             activePlayingRowTimeTv.setText(posText + " / " + durText + activePlayingRowExtra);
+        }
+
+        if (lyricsDialog != null && lyricsDialog.isShowing()) {
+            updateLiveLyricsHighlight(pos, cur.id);
         }
     }
 
@@ -3558,6 +3597,14 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             }
         }));
 
+        box.addView(makeMenuRow("📝  Letras sincronizadas (.lrc / ID3)", cPrimary, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dlg.dismiss();
+                showLyricsDialog(song);
+            }
+        }));
+
         if (musicService != null && musicService.getCurrentSong() != null && musicService.getCurrentSong().id == song.id) {
             box.addView(makeMenuRow("🎧  Pista de audio", cText, new View.OnClickListener() {
                 @Override
@@ -3663,6 +3710,348 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         close.setTypeface(null, Typeface.BOLD);
         close.setTextColor(cTextMuted);
         close.setPadding(dp(12), dp(10), dp(12), dp(4));
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); }
+        });
+        box.addView(close);
+
+        showRoundedDialog(dlg, box);
+    }
+
+    // ---- Bloque 4: Letras sincronizadas (.lrc / MP3 ID3v2) y Subtítulos (SRT / ASS) ----
+    private void showLyricsDialog(final Song song) {
+        if (song == null) return;
+        if (lyricsDialog != null && lyricsDialog.isShowing()) {
+            try { lyricsDialog.dismiss(); } catch (Exception ignored) {}
+        }
+
+        activeLyricsSongId = song.id;
+        activeLyricLineIdx = -1;
+        lyricsLineViews.clear();
+
+        LyricsParser.Result loaded = manualLyricsCache.get(song.id);
+        if (loaded == null) {
+            loaded = LyricsParser.loadForSong(song);
+        }
+        activeLyrics = loaded;
+
+        final Dialog dlg = new Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar);
+        lyricsDialog = dlg;
+        dlg.setOnDismissListener(new android.content.DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(android.content.DialogInterface dialog) {
+                lyricsLineViews.clear();
+                lyricsScrollView = null;
+                activeLyrics = null;
+                activeLyricLineIdx = -1;
+            }
+        });
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(cBg);
+        root.setPadding(dp(18), dp(22), dp(18), dp(18));
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView closeBtn = new TextView(this);
+        closeBtn.setText("↓");
+        closeBtn.setTextSize(22);
+        closeBtn.setTypeface(null, Typeface.BOLD);
+        closeBtn.setTextColor(cText);
+        closeBtn.setPadding(dp(10), dp(6), dp(14), dp(6));
+        closeBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); }
+        });
+        top.addView(closeBtn);
+
+        LinearLayout hdrTexts = new LinearLayout(this);
+        hdrTexts.setOrientation(LinearLayout.VERTICAL);
+        TextView hdrTitle = new TextView(this);
+        hdrTitle.setText(song.title);
+        hdrTitle.setTextSize(16);
+        hdrTitle.setTypeface(null, Typeface.BOLD);
+        hdrTitle.setTextColor(cText);
+        hdrTitle.setSingleLine(true);
+        hdrTitle.setEllipsize(TextUtils.TruncateAt.END);
+        hdrTexts.addView(hdrTitle);
+
+        TextView hdrSub = new TextView(this);
+        hdrSub.setText(loaded != null
+                ? (loaded.synced ? "Letras sincronizadas · " : "Letra sin tiempos · ") + loaded.source
+                : "Sin letra detectada (.lrc o ID3)");
+        hdrSub.setTextSize(11);
+        hdrSub.setTextColor(loaded != null && loaded.synced ? cGreen : cTextMuted);
+        hdrTexts.addView(hdrSub);
+        top.addView(hdrTexts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        root.addView(top);
+
+        // Botones para cargar .lrc o subtítulos .srt / .ass manualmente
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        aLp.topMargin = dp(12);
+        aLp.bottomMargin = dp(10);
+
+        TextView pickLrcBtn = new TextView(this);
+        pickLrcBtn.setText("📂 Cargar .lrc");
+        pickLrcBtn.setGravity(Gravity.CENTER);
+        pickLrcBtn.setTextSize(12);
+        pickLrcBtn.setTypeface(null, Typeface.BOLD);
+        pickLrcBtn.setTextColor(cPrimary);
+        pickLrcBtn.setPadding(dp(10), dp(10), dp(10), dp(10));
+        pickLrcBtn.setBackground(roundRect(cPrimarySoft, 14, 0, 0));
+        pickLrcBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                pendingPickerSongId = song.id;
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("*/*");
+                try {
+                    startActivityForResult(intent, REQ_PICK_LRC);
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this, "No se pudo abrir el selector", Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+        actions.addView(pickLrcBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView pickSubBtn = new TextView(this);
+        pickSubBtn.setText("💬 Subtítulos SRT/ASS");
+        pickSubBtn.setGravity(Gravity.CENTER);
+        pickSubBtn.setTextSize(12);
+        pickSubBtn.setTypeface(null, Typeface.BOLD);
+        pickSubBtn.setTextColor(cGreen);
+        pickSubBtn.setPadding(dp(10), dp(10), dp(10), dp(10));
+        pickSubBtn.setBackground(roundRect(cGreenSoft, 14, 0, 0));
+        LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        sbLp.leftMargin = dp(8);
+        pickSubBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showSubtitlesPreviewDialog(song);
+            }
+        });
+        actions.addView(pickSubBtn, sbLp);
+        root.addView(actions, aLp);
+
+        lyricsScrollView = new ScrollView(this);
+        LinearLayout linesCol = new LinearLayout(this);
+        linesCol.setOrientation(LinearLayout.VERTICAL);
+        linesCol.setPadding(dp(6), dp(12), dp(6), dp(60));
+
+        if (loaded == null || loaded.lines.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("No se encontró una letra incrustada ni un archivo .lrc junto a esta canción.\n\n"
+                    + "Para verla sincronizada:\n"
+                    + "• Coloca un archivo con el mismo nombre (.lrc) en la misma carpeta, o\n"
+                    + "• Pulsa «📂 Cargar .lrc» arriba.\n\n"
+                    + "Cuando esté cargada, la línea que suena se iluminará sola y podrás tocar cualquier línea para saltar a ese segundo.");
+            empty.setTextSize(14);
+            empty.setTextColor(cTextMuted);
+            empty.setLineSpacing(dp(4), 1f);
+            empty.setPadding(dp(12), dp(24), dp(12), dp(16));
+            linesCol.addView(empty);
+        } else {
+            for (int i = 0; i < loaded.lines.size(); i++) {
+                final LyricsParser.Line line = loaded.lines.get(i);
+                TextView tv = new TextView(this);
+                if (loaded.synced && line.timeMs >= 0) {
+                    tv.setText(line.text + "\n" + formatMs(line.timeMs));
+                } else {
+                    tv.setText(line.text);
+                }
+                tv.setTextSize(17);
+                tv.setTextColor(cTextMuted);
+                tv.setPadding(dp(14), dp(10), dp(14), dp(10));
+                tv.setGravity(Gravity.CENTER_HORIZONTAL);
+                LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                lLp.bottomMargin = dp(4);
+                if (loaded.synced && line.timeMs >= 0) {
+                    tv.setOnClickListener(new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            if (musicService != null && musicService.getCurrentSong() != null
+                                    && musicService.getCurrentSong().id == song.id) {
+                                long target = Math.max(0L, line.timeMs - prefs.getAudioDelayMs());
+                                musicService.seekTo((int) target);
+                                updatePlayerProgress();
+                            } else {
+                                Toast.makeText(MainActivity.this, "Reproduce esta canción para saltar a " + formatMs(line.timeMs), Toast.LENGTH_SHORT).show();
+                            }
+                        }
+                    });
+                }
+                lyricsLineViews.add(tv);
+                linesCol.addView(tv, lLp);
+            }
+        }
+
+        lyricsScrollView.addView(linesCol);
+        root.addView(lyricsScrollView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        dlg.setContentView(root);
+        dlg.show();
+
+        if (musicService != null && musicService.getCurrentSong() != null && musicService.getCurrentSong().id == song.id) {
+            updateLiveLyricsHighlight(musicService.getCurrentPosition(), song.id);
+        }
+    }
+
+    private void updateLiveLyricsHighlight(int posMs, long playingSongId) {
+        if (activeLyrics == null || !activeLyrics.synced || playingSongId != activeLyricsSongId) return;
+        if (lyricsLineViews.isEmpty()) return;
+        long adjusted = Math.max(0L, posMs + prefs.getAudioDelayMs());
+        int idx = LyricsParser.findActiveLineIndex(activeLyrics.lines, adjusted);
+        if (idx == activeLyricLineIdx) return;
+
+        if (activeLyricLineIdx >= 0 && activeLyricLineIdx < lyricsLineViews.size()) {
+            TextView prev = lyricsLineViews.get(activeLyricLineIdx);
+            prev.setTextColor(cTextMuted);
+            prev.setTypeface(null, Typeface.NORMAL);
+            prev.setTextSize(17);
+            prev.setBackground(null);
+        }
+        activeLyricLineIdx = idx;
+        if (idx >= 0 && idx < lyricsLineViews.size()) {
+            final TextView cur = lyricsLineViews.get(idx);
+            cur.setTextColor(cGreen);
+            cur.setTypeface(null, Typeface.BOLD);
+            cur.setTextSize(19);
+            cur.setBackground(roundRect(cGreenSoft, 14, 0, 0));
+            if (lyricsScrollView != null) {
+                lyricsScrollView.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (lyricsScrollView != null) {
+                            int targetY = Math.max(0, cur.getTop() - lyricsScrollView.getHeight() / 3);
+                            lyricsScrollView.smoothScrollTo(0, targetY);
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    private void loadExternalLrcFromUri(Uri uri, long songId) {
+        try (InputStream is = getContentResolver().openInputStream(uri)) {
+            LyricsParser.Result r = LyricsParser.parseFromStream(is, "Archivo .lrc externo");
+            if (r != null && !r.lines.isEmpty()) {
+                manualLyricsCache.put(songId, r);
+                Toast.makeText(this, "Letras cargadas (" + r.lines.size() + " líneas) ✓", Toast.LENGTH_SHORT).show();
+                Song s = songById.get(songId);
+                if (s != null) showLyricsDialog(s);
+            } else {
+                Toast.makeText(this, "No se encontraron líneas válidas en ese archivo", Toast.LENGTH_SHORT).show();
+            }
+        } catch (Exception e) {
+            Toast.makeText(this, "No se pudo leer el archivo .lrc", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void loadExternalSubtitleFromUri(Uri uri, long songId) {
+        try (InputStream is = getContentResolver().openInputStream(uri)) {
+            List<SubtitleParser.Cue> cues = SubtitleParser.parseStream(is, uri.getLastPathSegment());
+            if (cues != null && !cues.isEmpty()) {
+                manualSubCache.put(songId, cues);
+                Toast.makeText(this, "Subtítulos cargados (" + cues.size() + " frases) ✓", Toast.LENGTH_SHORT).show();
+                Song s = songById.get(songId);
+                if (s != null) showSubtitlesPreviewDialog(s);
+            } else {
+                Toast.makeText(this, "El archivo no contiene subtítulos SRT/ASS válidos", Toast.LENGTH_SHORT).show();
+            }
+        } catch (Exception e) {
+            Toast.makeText(this, "No se pudo leer el archivo de subtítulos", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void showSubtitlesPreviewDialog(final Song song) {
+        if (song == null) return;
+        List<SubtitleParser.Cue> cues = manualSubCache.get(song.id);
+        if (cues == null) cues = SubtitleParser.findAndLoadForMedia(song.path);
+
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(20), dp(20), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView title = new TextView(this);
+        title.setText("Subtítulos (SRT / ASS)");
+        title.setTextSize(18);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setTextColor(cText);
+        box.addView(title);
+
+        box.addView(makeMenuRow("📂  Cargar archivo .srt / .ass…", cPrimary, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dlg.dismiss();
+                pendingPickerSongId = song.id;
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("*/*");
+                try {
+                    startActivityForResult(intent, REQ_PICK_SUB);
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this, "No se pudo abrir el selector", Toast.LENGTH_SHORT).show();
+                }
+            }
+        }));
+
+        if (cues != null && !cues.isEmpty()) {
+            // Muestra vista previa con salto rápido al tocar
+            ScrollView sv = new ScrollView(this);
+            LinearLayout list = new LinearLayout(this);
+            list.setOrientation(LinearLayout.VERTICAL);
+            int limit = Math.min(80, cues.size());
+            for (int i = 0; i < limit; i++) {
+                final SubtitleParser.Cue cue = cues.get(i);
+                TextView tv = new TextView(this);
+                tv.setText(formatMs(cue.startMs) + "  " + cue.text);
+                tv.setTextSize(13);
+                tv.setTextColor(cText);
+                tv.setPadding(dp(10), dp(8), dp(10), dp(8));
+                tv.setBackground(roundRect(cSurfaceAlt, 10, 0, 0));
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                lp.bottomMargin = dp(6);
+                tv.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        if (musicService != null && musicService.getCurrentSong() != null && musicService.getCurrentSong().id == song.id) {
+                            musicService.seekTo((int) Math.max(0, cue.startMs - prefs.getAudioDelayMs()));
+                            dlg.dismiss();
+                        }
+                    }
+                });
+                list.addView(tv, lp);
+            }
+            sv.addView(list);
+            box.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(280)));
+        } else {
+            TextView empty = new TextView(this);
+            empty.setText("No se encontraron subtítulos SRT/ASS junto a este archivo.\nLos videos también cargan subtítulos SRT/ASS incrustados o externos en el Bloque 6.");
+            empty.setTextSize(13);
+            empty.setTextColor(cTextMuted);
+            empty.setPadding(0, dp(8), 0, dp(10));
+            box.addView(empty);
+        }
+
+        TextView close = new TextView(this);
+        close.setText("Cerrar");
+        close.setGravity(Gravity.CENTER);
+        close.setTextSize(14);
+        close.setTypeface(null, Typeface.BOLD);
+        close.setTextColor(cTextMuted);
+        close.setPadding(dp(12), dp(12), dp(12), dp(4));
         close.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { dlg.dismiss(); }
         });
