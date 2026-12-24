@@ -1,19 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.otbm.music"
-    android:versionCode="9"
-    android:versionName="2.3">
+    android:versionCode="10"
+    android:versionName="2.4">
 
     <!-- Compatible desde Android 8.0 hasta Android 14/15/16 (incluye Infinix Hot 20) -->
     <uses-sdk
         android:minSdkVersion="26"
         android:targetSdkVersion="34" />
 
-    <!-- Permiso para leer tus canciones locales (SIN permiso de internet: 100% privada) -->
+    <!-- Permisos para leer tus canciones locales -->
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+
+    <!-- Permisos de red añadidos en Bloque 5 (solo para streams, radio, DLNA/FTP y control remoto Wi-Fi) -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
     <!-- Permisos para seguir escuchando música con la pantalla apagada y mostrar controles -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -29,6 +35,7 @@
         android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true"
         android:theme="@style/AppTheme"
+        android:usesCleartextTraffic="true"
         android:requestLegacyExternalStorage="true">
 
         <activity

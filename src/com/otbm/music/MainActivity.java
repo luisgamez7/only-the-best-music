@@ -88,12 +88,14 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     private static final int MODE_STORAGE = 5;
     private static final int MODE_PLAYLISTS = 6;
     private static final int MODE_HISTORY = 7;
+    private static final int MODE_NETWORK = 8;
 
     // Paleta dinámica (Claro estilo Google Files / Oscuro cómodo)
     private int cBg, cSurface, cSurfaceAlt, cBorder, cText, cTextMuted, cPrimary, cPrimarySoft, cGreen, cGreenSoft;
 
     private Prefs prefs;
     private LibraryDb db;
+    private RemoteServer remoteServer;
     private MusicService musicService;
     private boolean serviceBound = false;
     private boolean sessionRestoredOnce = false;
@@ -289,6 +291,10 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
 
     @Override
     protected void onDestroy() {
+        if (remoteServer != null) {
+            remoteServer.stop();
+            remoteServer = null;
+        }
         if (playerDialog != null && playerDialog.isShowing()) {
             playerDialog.dismiss();
         }
@@ -1054,6 +1060,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         addExploreModeChip(modeRow, "SD / USB", MODE_STORAGE, true);
         addExploreModeChip(modeRow, "Listas (" + playlists.size() + ")", MODE_PLAYLISTS, true);
         addExploreModeChip(modeRow, "Historial", MODE_HISTORY, true);
+        addExploreModeChip(modeRow, "🌐 Red / Radio", MODE_NETWORK, true);
 
         exploreChipMarked = makeFilterChip("Marcadas (" + markedIds.size() + ")", false);
         LinearLayout.LayoutParams cmLp = new LinearLayout.LayoutParams(
@@ -1318,6 +1325,11 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             activeListView.setAdapter(plAdapter);
             emptyTextView.setText("Aún no tienes listas guardadas.\nToca «＋ Nueva lista» o «⭳ Importar M3U / PLS».");
             emptyTextView.setVisibility(playlists.isEmpty() ? View.VISIBLE : View.GONE);
+        } else if (exploreMode == MODE_NETWORK) {
+            page.addView(buildNetworkPanel(), new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            contentFrame.addView(page);
+            return;
         } else {
             activeAdapter = new SongAdapter(currentSongList, false);
             activeListView.setAdapter(activeAdapter);
@@ -4058,6 +4070,530 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         box.addView(close);
 
         showRoundedDialog(dlg, box);
+    }
+
+    // ---- Bloque 5: Red y Streaming (Radio/HLS/DASH, UPnP/DLNA, FTP, SMB y Control Remoto Wi-Fi) ----
+    private View buildNetworkPanel() {
+        ScrollView sv = new ScrollView(this);
+        sv.setBackgroundColor(cBg);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(16), dp(8), dp(16), dp(28));
+
+        // 1) Tarjeta Control Remoto Wi-Fi
+        LinearLayout remCard = new LinearLayout(this);
+        remCard.setOrientation(LinearLayout.VERTICAL);
+        remCard.setBackground(roundRect(cSurfaceAlt, 18, cBorder, Math.max(1, dp(0.75f))));
+        remCard.setPadding(dp(16), dp(14), dp(16), dp(14));
+
+        LinearLayout remTop = new LinearLayout(this);
+        remTop.setOrientation(LinearLayout.HORIZONTAL);
+        remTop.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout remTexts = new LinearLayout(this);
+        remTexts.setOrientation(LinearLayout.VERTICAL);
+        TextView remTitle = new TextView(this);
+        remTitle.setText("📱 Control remoto por Wi-Fi");
+        remTitle.setTextSize(15);
+        remTitle.setTypeface(null, Typeface.BOLD);
+        remTitle.setTextColor(cText);
+        remTexts.addView(remTitle);
+
+        boolean remOn = remoteServer != null && remoteServer.isRunning();
+        TextView remSub = new TextView(this);
+        remSub.setText(remOn
+                ? "Abre en otro equipo: http://" + remoteServer.getLocalIp() + ":" + RemoteServer.PORT + "\nPIN de seguridad: " + remoteServer.getPin()
+                : "Apagado · Enciéndelo para controlar tu música desde una PC u otro teléfono en tu misma Wi-Fi.");
+        remSub.setTextSize(12);
+        remSub.setTextColor(remOn ? cGreen : cTextMuted);
+        remTexts.addView(remSub);
+        remTop.addView(remTexts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final Switch remSw = new Switch(this);
+        remSw.setChecked(remOn);
+        remSw.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (remSw.isChecked()) {
+                    if (remoteServer == null) {
+                        remoteServer = new RemoteServer(MainActivity.this, new RemoteServer.Controller() {
+                            @Override public MusicService getMusicService() { return musicService; }
+                            @Override
+                            public void onRemoteCommand(String cmd) {
+                                runOnUiThread(new Runnable() {
+                                    @Override public void run() { updateMiniPlayer(); }
+                                });
+                            }
+                        });
+                    }
+                    remoteServer.start();
+                    Toast.makeText(MainActivity.this,
+                            "Control remoto encendido (PIN: " + remoteServer.getPin() + ")", Toast.LENGTH_LONG).show();
+                } else if (remoteServer != null) {
+                    remoteServer.stop();
+                    Toast.makeText(MainActivity.this, "Control remoto apagado", Toast.LENGTH_SHORT).show();
+                }
+                renderExploreTab();
+            }
+        });
+        remTop.addView(remSw);
+        remCard.addView(remTop);
+        col.addView(remCard);
+
+        // 2) Tarjeta Red Local (UPnP/DLNA, FTP, SMB)
+        LinearLayout lanCard = new LinearLayout(this);
+        lanCard.setOrientation(LinearLayout.VERTICAL);
+        lanCard.setBackground(roundRect(cSurfaceAlt, 18, cBorder, Math.max(1, dp(0.75f))));
+        lanCard.setPadding(dp(16), dp(14), dp(16), dp(14));
+        LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lLp.topMargin = dp(12);
+
+        TextView lanTitle = new TextView(this);
+        lanTitle.setText("🏠 Carpetas en red local / NAS");
+        lanTitle.setTextSize(15);
+        lanTitle.setTypeface(null, Typeface.BOLD);
+        lanTitle.setTextColor(cText);
+        lanTitle.setPadding(0, 0, 0, dp(10));
+        lanCard.addView(lanTitle);
+
+        lanCard.addView(makeMenuRow("📡  Buscar servidores UPnP / DLNA", cPrimary, new View.OnClickListener() {
+            @Override public void onClick(View v) { scanAndShowDlnaServers(); }
+        }));
+        lanCard.addView(makeMenuRow("📂  Conectar servidor FTP", cText, new View.OnClickListener() {
+            @Override public void onClick(View v) { showFtpConnectDialog(); }
+        }));
+        lanCard.addView(makeMenuRow("💻  Guardar ruta SMB (Windows / NAS)", cTextMuted, new View.OnClickListener() {
+            @Override public void onClick(View v) { showAddStreamDialog("smb"); }
+        }));
+        col.addView(lanCard, lLp);
+
+        // 3) Streams de Internet (Radio, HTTP/HTTPS, HLS .m3u8, DASH .mpd)
+        LinearLayout stCard = new LinearLayout(this);
+        stCard.setOrientation(LinearLayout.VERTICAL);
+        stCard.setBackground(roundRect(cSurfaceAlt, 18, cBorder, Math.max(1, dp(0.75f))));
+        stCard.setPadding(dp(16), dp(14), dp(16), dp(14));
+        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        stLp.topMargin = dp(12);
+
+        LinearLayout stTop = new LinearLayout(this);
+        stTop.setOrientation(LinearLayout.HORIZONTAL);
+        stTop.setGravity(Gravity.CENTER_VERTICAL);
+        TextView stTitle = new TextView(this);
+        stTitle.setText("📻 Radio y Streams (HTTP / HLS / DASH)");
+        stTitle.setTextSize(14);
+        stTitle.setTypeface(null, Typeface.BOLD);
+        stTitle.setTextColor(cText);
+        stTop.addView(stTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView addBtn = makeFilterChip("＋ Añadir URL", true);
+        addBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showAddStreamDialog("stream"); }
+        });
+        stTop.addView(addBtn);
+        stCard.addView(stTop);
+
+        List<LibraryDb.StreamItem> streams = db.loadStreams();
+        if (streams.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("Aún no has guardado streams.\nPulsa «＋ Añadir URL» para pegar un enlace de radio por internet, audio HTTP/HTTPS, HLS (.m3u8) o DASH (.mpd).");
+            empty.setTextSize(12);
+            empty.setTextColor(cTextMuted);
+            empty.setPadding(0, dp(10), 0, dp(4));
+            stCard.addView(empty);
+        } else {
+            for (final LibraryDb.StreamItem item : streams) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setBackground(roundRect(cSurface, 12, cBorder, Math.max(1, dp(0.5f))));
+                row.setPadding(dp(12), dp(10), dp(8), dp(10));
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rlp.topMargin = dp(8);
+
+                LinearLayout info = new LinearLayout(this);
+                info.setOrientation(LinearLayout.VERTICAL);
+                TextView name = new TextView(this);
+                String icon = "smb".equals(item.kind) ? "💻 " : ("ftp".equals(item.kind) ? "📂 " : "📻 ");
+                name.setText(icon + item.name);
+                name.setTextSize(14);
+                name.setTypeface(null, Typeface.BOLD);
+                name.setTextColor(cText);
+                name.setSingleLine(true);
+                name.setEllipsize(TextUtils.TruncateAt.END);
+                info.addView(name);
+                TextView urlTv = new TextView(this);
+                urlTv.setText(item.url);
+                urlTv.setTextSize(11);
+                urlTv.setTextColor(cTextMuted);
+                urlTv.setSingleLine(true);
+                urlTv.setEllipsize(TextUtils.TruncateAt.END);
+                info.addView(urlTv);
+                info.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { playStreamItem(item); }
+                });
+                row.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                TextView delBtn = makeIconTapButton("🗑", 16, Color.parseColor("#D93025"));
+                delBtn.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        db.deleteStream(item.id);
+                        renderExploreTab();
+                    }
+                });
+                row.addView(delBtn);
+                stCard.addView(row, rlp);
+            }
+        }
+        col.addView(stCard, stLp);
+        sv.addView(col);
+        return sv;
+    }
+
+    private void showAddStreamDialog(final String kind) {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(20), dp(20), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView title = new TextView(this);
+        title.setText("smb".equals(kind) ? "Guardar ruta SMB (Windows / NAS)" : "Añadir radio o stream");
+        title.setTextSize(17);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setTextColor(cText);
+        box.addView(title);
+
+        if ("smb".equals(kind)) {
+            TextView note = new TextView(this);
+            note.setText("Nota: SMB2/3 nativo requiere integrar LibVLC/jcifs-ng. Aquí puedes guardar la ruta smb:// y abrirla en apps compatibles, o usar UPnP/DLNA y FTP directamente desde la app.");
+            note.setTextSize(11);
+            note.setTextColor(cTextMuted);
+            note.setPadding(0, dp(4), 0, dp(8));
+            box.addView(note);
+        }
+
+        final EditText nameIn = new EditText(this);
+        nameIn.setHint("smb".equals(kind) ? "Ej: Música PC" : "Ej: Radio favorita");
+        nameIn.setTextColor(cText);
+        nameIn.setHintTextColor(cTextMuted);
+        nameIn.setPadding(dp(12), dp(10), dp(12), dp(10));
+        nameIn.setBackground(roundRect(cSurfaceAlt, 12, cBorder, Math.max(1, dp(1))));
+        LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        np.topMargin = dp(8);
+        box.addView(nameIn, np);
+
+        final EditText urlIn = new EditText(this);
+        urlIn.setHint("smb".equals(kind) ? "smb://192.168.1.10/Musica" : "https://... (.mp3, .m3u8, .mpd)");
+        urlIn.setTextColor(cText);
+        urlIn.setHintTextColor(cTextMuted);
+        urlIn.setPadding(dp(12), dp(10), dp(12), dp(10));
+        urlIn.setBackground(roundRect(cSurfaceAlt, 12, cBorder, Math.max(1, dp(1))));
+        LinearLayout.LayoutParams up = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        up.topMargin = dp(8);
+        up.bottomMargin = dp(12);
+        box.addView(urlIn, up);
+
+        TextView saveBtn = makeMenuRow("✓  Guardar y listo", Color.WHITE, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String u = urlIn.getText().toString().trim();
+                if (u.isEmpty()) {
+                    Toast.makeText(MainActivity.this, "Pega una URL válida", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                String n = nameIn.getText().toString().trim();
+                db.addStream(n.isEmpty() ? u : n, u, kind);
+                dlg.dismiss();
+                renderExploreTab();
+            }
+        });
+        saveBtn.setGravity(Gravity.CENTER);
+        saveBtn.setBackground(roundRect(cPrimary, 12, 0, 0));
+        box.addView(saveBtn);
+
+        showRoundedDialog(dlg, box);
+    }
+
+    private void playStreamItem(LibraryDb.StreamItem item) {
+        if ("smb".equals(item.kind) || item.url.startsWith("smb://")) {
+            try {
+                Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(item.url));
+                startActivity(i);
+            } catch (Exception e) {
+                Toast.makeText(this, "Para abrir smb:// instala un gestor SMB o usa DLNA / FTP", Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
+        playNetworkUrl(item.name, item.url, item.url.toLowerCase(Locale.ROOT).contains(".m3u8") ? "HLS" : "Stream");
+    }
+
+    private void playNetworkUrl(String title, String url, String tag) {
+        if (musicService == null) {
+            Toast.makeText(this, "Iniciando reproductor, intenta de nuevo...", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Song s = new Song(-Math.abs(url.hashCode()) - 1000L, title, tag,
+                "Red / Internet", "Streaming", 0L, "Red", "Red/", url, Uri.parse(url), 0L, 0L, System.currentTimeMillis());
+        List<Song> one = new ArrayList<>();
+        one.add(s);
+        musicService.playQueue(one, 0);
+        updateMiniPlayer();
+        Toast.makeText(this, "Conectando: " + title + "…", Toast.LENGTH_SHORT).show();
+    }
+
+    private void scanAndShowDlnaServers() {
+        Toast.makeText(this, "Buscando servidores UPnP/DLNA en tu Wi-Fi…", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final List<DlnaClient.Device> servers = DlnaClient.discoverMediaServers(3200);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        final Dialog dlg = new Dialog(MainActivity.this);
+                        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+                        LinearLayout box = new LinearLayout(MainActivity.this);
+                        box.setOrientation(LinearLayout.VERTICAL);
+                        box.setPadding(dp(20), dp(20), dp(20), dp(14));
+                        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+                        TextView t = new TextView(MainActivity.this);
+                        t.setText("Servidores UPnP / DLNA");
+                        t.setTextSize(17);
+                        t.setTypeface(null, Typeface.BOLD);
+                        t.setTextColor(cText);
+                        t.setPadding(0, 0, 0, dp(10));
+                        box.addView(t);
+
+                        if (servers.isEmpty()) {
+                            TextView empty = new TextView(MainActivity.this);
+                            empty.setText("No se encontraron servidores DLNA activos en esta red Wi-Fi.\nAsegúrate de que tu PC, router o NAS tenga DLNA/UPnP activado.");
+                            empty.setTextSize(13);
+                            empty.setTextColor(cTextMuted);
+                            empty.setPadding(0, dp(6), 0, dp(12));
+                            box.addView(empty);
+                        } else {
+                            for (final DlnaClient.Device d : servers) {
+                                box.addView(makeMenuRow("📡  " + d.name, cPrimary, new View.OnClickListener() {
+                                    @Override
+                                    public void onClick(View v) {
+                                        dlg.dismiss();
+                                        browseDlnaFolder(d, "0", d.name);
+                                    }
+                                }));
+                            }
+                        }
+                        showRoundedDialog(dlg, box);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void browseDlnaFolder(final DlnaClient.Device server, final String objectId, final String titleText) {
+        Toast.makeText(this, "Cargando " + titleText + "…", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final List<DlnaClient.MediaEntry> list = DlnaClient.browse(server, objectId);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        final Dialog dlg = new Dialog(MainActivity.this);
+                        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+                        LinearLayout box = new LinearLayout(MainActivity.this);
+                        box.setOrientation(LinearLayout.VERTICAL);
+                        box.setPadding(dp(18), dp(18), dp(18), dp(14));
+                        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+                        TextView t = new TextView(MainActivity.this);
+                        t.setText(titleText);
+                        t.setTextSize(16);
+                        t.setTypeface(null, Typeface.BOLD);
+                        t.setTextColor(cText);
+                        t.setPadding(0, 0, 0, dp(8));
+                        box.addView(t);
+
+                        ScrollView sv = new ScrollView(MainActivity.this);
+                        LinearLayout inner = new LinearLayout(MainActivity.this);
+                        inner.setOrientation(LinearLayout.VERTICAL);
+                        for (final DlnaClient.MediaEntry e : list) {
+                            String icon = e.isContainer ? "📁  " : "♫  ";
+                            inner.addView(makeMenuRow(icon + e.title, e.isContainer ? cPrimary : cText, new View.OnClickListener() {
+                                @Override
+                                public void onClick(View v) {
+                                    dlg.dismiss();
+                                    if (e.isContainer) browseDlnaFolder(server, e.id, e.title);
+                                    else playNetworkUrl(e.title, e.url, server.name);
+                                }
+                            }));
+                        }
+                        if (list.isEmpty()) {
+                            TextView emp = new TextView(MainActivity.this);
+                            emp.setText("Carpeta vacía.");
+                            emp.setTextColor(cTextMuted);
+                            inner.addView(emp);
+                        }
+                        sv.addView(inner);
+                        box.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(340)));
+                        showRoundedDialog(dlg, box);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void showFtpConnectDialog() {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(20), dp(20), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView t = new TextView(this);
+        t.setText("Conectar servidor FTP");
+        t.setTextSize(17);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(cText);
+        box.addView(t);
+
+        final EditText hostIn = makeSimpleInput("IP o servidor (ej: 192.168.1.10)");
+        final EditText portIn = makeSimpleInput("Puerto (ej: 21)");
+        portIn.setText("21");
+        final EditText userIn = makeSimpleInput("Usuario (vacío = anonymous)");
+        final EditText passIn = makeSimpleInput("Contraseña (opcional)");
+        passIn.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        box.addView(hostIn);
+        box.addView(portIn);
+        box.addView(userIn);
+        box.addView(passIn);
+
+        TextView go = makeMenuRow("Conectar y explorar", Color.WHITE, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String h = hostIn.getText().toString().trim();
+                if (h.isEmpty()) return;
+                int p = 21;
+                try { p = Integer.parseInt(portIn.getText().toString().trim()); } catch (Exception ignored) {}
+                dlg.dismiss();
+                browseFtpFolder(h, p, userIn.getText().toString().trim(), passIn.getText().toString(), "/");
+            }
+        });
+        go.setGravity(Gravity.CENTER);
+        go.setBackground(roundRect(cPrimary, 12, 0, 0));
+        box.addView(go);
+        showRoundedDialog(dlg, box);
+    }
+
+    private EditText makeSimpleInput(String hint) {
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setTextColor(cText);
+        e.setHintTextColor(cTextMuted);
+        e.setPadding(dp(12), dp(10), dp(12), dp(10));
+        e.setBackground(roundRect(cSurfaceAlt, 12, cBorder, Math.max(1, dp(1))));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(8);
+        e.setLayoutParams(lp);
+        return e;
+    }
+
+    private void browseFtpFolder(final String host, final int port, final String user, final String pass, final String path) {
+        Toast.makeText(this, "Conectando FTP " + host + path + "…", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    final List<FtpBrowser.Entry> entries = FtpBrowser.listDir(host, port, user, pass, path);
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            final Dialog dlg = new Dialog(MainActivity.this);
+                            dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+                            LinearLayout box = new LinearLayout(MainActivity.this);
+                            box.setOrientation(LinearLayout.VERTICAL);
+                            box.setPadding(dp(18), dp(18), dp(18), dp(14));
+                            box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+                            TextView t = new TextView(MainActivity.this);
+                            t.setText("FTP: " + path);
+                            t.setTextSize(15);
+                            t.setTypeface(null, Typeface.BOLD);
+                            t.setTextColor(cText);
+                            box.addView(t);
+
+                            ScrollView sv = new ScrollView(MainActivity.this);
+                            LinearLayout inner = new LinearLayout(MainActivity.this);
+                            inner.setOrientation(LinearLayout.VERTICAL);
+                            for (final FtpBrowser.Entry e : entries) {
+                                inner.addView(makeMenuRow((e.isDir ? "📁  " : "♫  ") + e.name, e.isDir ? cPrimary : cText, new View.OnClickListener() {
+                                    @Override
+                                    public void onClick(View v) {
+                                        dlg.dismiss();
+                                        if (e.isDir) {
+                                            browseFtpFolder(host, port, user, pass, e.fullPath);
+                                        } else {
+                                            playFtpFile(host, port, user, pass, e);
+                                        }
+                                    }
+                                }));
+                            }
+                            sv.addView(inner);
+                            box.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(340)));
+                            showRoundedDialog(dlg, box);
+                        }
+                    });
+                } catch (final Exception ex) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            Toast.makeText(MainActivity.this, "Error FTP: " + ex.getMessage(), Toast.LENGTH_LONG).show();
+                        }
+                    });
+                }
+            }
+        }).start();
+    }
+
+    private void playFtpFile(final String host, final int port, final String user, final String pass, final FtpBrowser.Entry e) {
+        Toast.makeText(this, "Descargando a caché para reproducir: " + e.name, Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    File cache = new File(getCacheDir(), "ftp_" + e.name.replaceAll("[^a-zA-Z0-9._-]", "_"));
+                    FtpBrowser.downloadToCache(host, port, user, pass, e.fullPath, cache);
+                    final Song s = new Song(-Math.abs(e.fullPath.hashCode()) - 5000L, e.name,
+                            "FTP " + host, "Red local", "FTP", 0L, host, e.fullPath,
+                            cache.getAbsolutePath(), Uri.fromFile(cache), 0L, cache.length(), System.currentTimeMillis());
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (musicService != null) {
+                                List<Song> one = new ArrayList<>();
+                                one.add(s);
+                                musicService.playQueue(one, 0);
+                                updateMiniPlayer();
+                            }
+                        }
+                    });
+                } catch (final Exception ex) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            Toast.makeText(MainActivity.this, "No se pudo abrir archivo FTP: " + ex.getMessage(), Toast.LENGTH_LONG).show();
+                        }
+                    });
+                }
+            }
+        }).start();
     }
 
     private TextView makeMenuRow(String text, int color, View.OnClickListener listener) {

@@ -786,7 +786,10 @@ public class MusicService extends Service implements
             player.setVolume(1f, 1f);
             isPrepared = false;
             isPlayingNow = false;
-            if (song.contentUri != null && !"file".equals(song.contentUri.getScheme())) {
+            boolean isRemote = song.path != null && (song.path.startsWith("http://") || song.path.startsWith("https://"));
+            if (isRemote) {
+                player.setDataSource(song.path);
+            } else if (song.contentUri != null && !"file".equals(song.contentUri.getScheme())) {
                 player.setDataSource(getApplicationContext(), song.contentUri);
             } else {
                 player.setDataSource(song.path);
@@ -798,7 +801,9 @@ public class MusicService extends Service implements
         } catch (Exception e) {
             isPrepared = false;
             isPlayingNow = false;
-            if (!song.isNativeAndroidCodec()) {
+            if (song.path != null && (song.path.startsWith("http://") || song.path.startsWith("https://"))) {
+                emitMessage("No se pudo conectar al stream. Revisa tu conexión o la URL.");
+            } else if (!song.isNativeAndroidCodec()) {
                 emitMessage("Android no incluye códec nativo para ." + song.extension.toUpperCase()
                         + ". Necesitará LibVLC en un próximo bloque.");
             } else {

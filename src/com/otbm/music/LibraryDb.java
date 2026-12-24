@@ -20,7 +20,7 @@ import java.util.Map;
  */
 public class LibraryDb extends SQLiteOpenHelper {
     private static final String DB_NAME = "otbm_library.db";
-    private static final int DB_VERSION = 1;
+    private static final int DB_VERSION = 2;
 
     private static LibraryDb instance;
 
@@ -105,11 +105,23 @@ public class LibraryDb extends SQLiteOpenHelper {
                 + "song_path TEXT,"
                 + "PRIMARY KEY (playlist_id, position)"
                 + ")");
+
+        createStreamsTable(db);
+    }
+
+    private void createStreamsTable(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS streams ("
+                + "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                + "name TEXT,"
+                + "url TEXT,"
+                + "kind TEXT,"
+                + "created_at INTEGER"
+                + ")");
     }
 
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        // Conserva todos los datos en futuras migraciones
+        createStreamsTable(db);
     }
 
     /**
@@ -366,5 +378,52 @@ public class LibraryDb extends SQLiteOpenHelper {
             if (c != null) c.close();
         }
         return ids;
+    }
+
+    // ---- Streams de red / radio / FTP / SMB (Bloque 5) ----
+    public static class StreamItem {
+        public final long id;
+        public final String name;
+        public final String url;
+        public final String kind; // "stream", "ftp", "smb"
+        public StreamItem(long id, String name, String url, String kind) {
+            this.id = id;
+            this.name = name;
+            this.url = url;
+            this.kind = kind;
+        }
+    }
+
+    public List<StreamItem> loadStreams() {
+        List<StreamItem> res = new ArrayList<>();
+        Cursor c = null;
+        try {
+            SQLiteDatabase db = getReadableDatabase();
+            createStreamsTable(db);
+            c = db.rawQuery("SELECT id, name, url, kind FROM streams ORDER BY id DESC", null);
+            while (c.moveToNext()) {
+                res.add(new StreamItem(c.getLong(0), c.getString(1), c.getString(2), c.getString(3)));
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return res;
+    }
+
+    public long addStream(String name, String url, String kind) {
+        SQLiteDatabase db = getWritableDatabase();
+        createStreamsTable(db);
+        ContentValues cv = new ContentValues();
+        cv.put("name", name == null || name.trim().isEmpty() ? url : name.trim());
+        cv.put("url", url == null ? "" : url.trim());
+        cv.put("kind", kind == null ? "stream" : kind);
+        cv.put("created_at", System.currentTimeMillis());
+        return db.insert("streams", null, cv);
+    }
+
+    public void deleteStream(long id) {
+        SQLiteDatabase db = getWritableDatabase();
+        db.delete("streams", "id=?", new String[]{String.valueOf(id)});
     }
 }
