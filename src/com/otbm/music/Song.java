@@ -4,13 +4,16 @@ import android.net.Uri;
 import java.util.Locale;
 
 /**
- * Representa una canción guardada en el teléfono.
+ * Representa una canción o archivo de audio local (o en SD/USB).
  */
 public class Song {
     public final long id;
     public final String originalTitle;
     public String title;
     public final String artist;
+    public final String album;
+    public final String genre;
+    public final long albumId;
     public String folder;
     public String relPath;
     public final String path;
@@ -18,14 +21,24 @@ public class Song {
     public final long durationMs;
     public final long sizeBytes;
     public final long dateAdded;
+    public final String extension;
+    public long lastPosMs;
+    public int playCount;
+    public long lastPlayedAt;
 
-    public Song(long id, String title, String artist, String folder, String relPath, String path,
+    public Song(long id, String title, String artist, String album, String genre, long albumId,
+                String folder, String relPath, String path,
                 Uri contentUri, long durationMs, long sizeBytes, long dateAdded) {
         this.id = id;
         this.originalTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : "Sin título";
         this.title = this.originalTitle;
         this.artist = (artist != null && !artist.trim().isEmpty() && !"<unknown>".equalsIgnoreCase(artist.trim()))
                 ? artist.trim() : "Artista desconocido";
+        this.album = (album != null && !album.trim().isEmpty() && !"<unknown>".equalsIgnoreCase(album.trim()))
+                ? album.trim() : "Álbum desconocido";
+        this.genre = (genre != null && !genre.trim().isEmpty() && !"<unknown>".equalsIgnoreCase(genre.trim()))
+                ? genre.trim() : "Sin género";
+        this.albumId = albumId;
         this.folder = (folder != null && !folder.trim().isEmpty()) ? folder.trim() : "Audio";
         this.relPath = normalizeRelPath(relPath);
         this.path = path != null ? path : "";
@@ -33,6 +46,37 @@ public class Song {
         this.durationMs = Math.max(0, durationMs);
         this.sizeBytes = Math.max(0, sizeBytes);
         this.dateAdded = dateAdded;
+        this.extension = extractExtension(this.path, this.originalTitle);
+    }
+
+    public static String extractExtension(String path, String fallbackName) {
+        String source = (path != null && !path.isEmpty()) ? path : (fallbackName != null ? fallbackName : "");
+        int slash = source.lastIndexOf('/');
+        String base = slash >= 0 ? source.substring(slash + 1) : source;
+        int dot = base.lastIndexOf('.');
+        if (dot >= 0 && dot + 1 < base.length()) {
+            return base.substring(dot + 1).toLowerCase(Locale.ROOT);
+        }
+        return "";
+    }
+
+    public static boolean isSupportedAudioExtension(String ext) {
+        if (ext == null) return false;
+        String e = ext.toLowerCase(Locale.ROOT);
+        return e.equals("mp3") || e.equals("flac") || e.equals("aac") || e.equals("m4a")
+                || e.equals("ogg") || e.equals("oga") || e.equals("opus") || e.equals("wav")
+                || e.equals("wma") || e.equals("aiff") || e.equals("aif") || e.equals("ape")
+                || e.equals("wv") || e.equals("mid") || e.equals("midi") || e.equals("xmf")
+                || e.equals("amr") || e.equals("3ga") || e.equals("mka");
+    }
+
+    /**
+     * Formatos que Android suele reproducir sin códecs externos.
+     * WMA/APE/WV/AIFF dependen del fabricante o requieren LibVLC.
+     */
+    public boolean isNativeAndroidCodec() {
+        return !(extension.equals("wma") || extension.equals("ape") || extension.equals("wv")
+                || extension.equals("aiff") || extension.equals("aif"));
     }
 
     public static String normalizeRelPath(String raw) {
@@ -45,6 +89,13 @@ public class Song {
 
     public boolean isRenamed() {
         return !title.equals(originalTitle);
+    }
+
+    public String getResumeHint() {
+        if (lastPosMs >= 5000 && durationMs > 0 && lastPosMs < durationMs - 5000) {
+            return "Continuar en " + formatDuration(lastPosMs);
+        }
+        return "";
     }
 
     /**
@@ -62,7 +113,6 @@ public class Song {
                 int sa = i, sb = j;
                 while (i < la && Character.isDigit(a.charAt(i))) i++;
                 while (j < lb && Character.isDigit(b.charAt(j))) j++;
-                // Quita ceros a la izquierda para comparar valor numérico real
                 String na = a.substring(sa, i).replaceFirst("^0+", "");
                 String nb = b.substring(sb, j).replaceFirst("^0+", "");
                 if (na.length() != nb.length()) {
@@ -70,7 +120,6 @@ public class Song {
                 }
                 int cmp = na.compareTo(nb);
                 if (cmp != 0) return cmp;
-                // Si valen igual (ej. "01" vs "1"), compara longitud original
                 if ((i - sa) != (j - sb)) {
                     return (i - sa) - (j - sb);
                 }
@@ -85,8 +134,8 @@ public class Song {
         return (la - i) - (lb - j);
     }
 
-    public String getFormattedDuration() {
-        long totalSec = durationMs / 1000L;
+    public static String formatDuration(long ms) {
+        long totalSec = Math.max(0, ms / 1000L);
         long h = totalSec / 3600L;
         long m = (totalSec % 3600L) / 60L;
         long s = totalSec % 60L;
@@ -94,6 +143,10 @@ public class Song {
             return String.format(Locale.US, "%d:%02d:%02d", h, m, s);
         }
         return String.format(Locale.US, "%d:%02d", m, s);
+    }
+
+    public String getFormattedDuration() {
+        return formatDuration(durationMs);
     }
 
     public String getFormattedSize() {

@@ -13,29 +13,39 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
- * Lee rápidamente todas las canciones y carpetas de audio guardadas en el teléfono
- * (las mismas que ves dentro de Files).
+ * Escanea todos los archivos de audio (MP3, FLAC, AAC, M4A, OGG, Opus, WAV,
+ * WMA, AIFF, APE, WV, MIDI) en almacenamiento interno, SD y USB,
+ * los sincroniza con LibraryDb (SQLite) y los agrupa por Carpeta, Álbum, Artista y Género.
  */
 public class MusicScanner {
 
     public static class FolderGroup {
         public final String name;
         public final String relPath;
+        public final String subtitle;
         public final List<Song> songs = new ArrayList<>();
 
         public FolderGroup(String name, String relPath) {
             this.name = name;
             this.relPath = Song.normalizeRelPath(relPath);
+            this.subtitle = "";
+        }
+
+        public FolderGroup(String name, String relPath, String subtitle) {
+            this.name = name;
+            this.relPath = Song.normalizeRelPath(relPath);
+            this.subtitle = subtitle != null ? subtitle : "";
         }
     }
 
     public static boolean isSafeMoveDestination(String relPath) {
         String r = Song.normalizeRelPath(relPath);
         if (r.isEmpty()) return false;
-        String lower = r.toLowerCase(java.util.Locale.ROOT);
+        String lower = r.toLowerCase(Locale.ROOT);
         return lower.startsWith("music/")
                 || lower.startsWith("download/")
                 || lower.startsWith("podcasts/")
@@ -53,11 +63,17 @@ public class MusicScanner {
         ContentResolver resolver = context.getContentResolver();
         Uri collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
 
+        // Mapa opcional de géneros para Android 8-10 (en Android 11+ viene columna GENRE)
+        Map<Long, String> genreByAudioId = (Build.VERSION.SDK_INT < Build.VERSION_CODES.R)
+                ? loadGenresMapLegacy(resolver) : new HashMap<Long, String>();
+
         List<String> projList = new ArrayList<>();
         projList.add(MediaStore.Audio.Media._ID);
         projList.add(MediaStore.Audio.Media.TITLE);
         projList.add(MediaStore.Audio.Media.DISPLAY_NAME);
         projList.add(MediaStore.Audio.Media.ARTIST);
+        projList.add(MediaStore.Audio.Media.ALBUM);
+        projList.add(MediaStore.Audio.Media.ALBUM_ID);
         projList.add(MediaStore.Audio.Media.DURATION);
         projList.add(MediaStore.Audio.Media.SIZE);
         projList.add(MediaStore.Audio.Media.DATE_ADDED);
@@ -65,6 +81,9 @@ public class MusicScanner {
         projList.add(MediaStore.Audio.Media.DATA);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             projList.add(MediaStore.Audio.Media.RELATIVE_PATH);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            projList.add(MediaStore.Audio.Media.GENRE);
         }
 
         String[] projection = projList.toArray(new String[0]);
@@ -81,6 +100,8 @@ public class MusicScanner {
             int titleCol = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE);
             int displayCol = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME);
             int artistCol = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST);
+            int albumCol = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM);
+            int albumIdCol = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID);
             int durCol = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION);
             int sizeCol = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE);
             int dateCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED);
@@ -88,32 +109,40 @@ public class MusicScanner {
             int dataCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATA);
             int relCol = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
                     ? cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH) : -1;
+            int genreCol = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                    ? cursor.getColumnIndex(MediaStore.Audio.Media.GENRE) : -1;
 
             while (cursor.moveToNext()) {
                 long id = idCol >= 0 ? cursor.getLong(idCol) : 0;
                 long dur = durCol >= 0 ? cursor.getLong(durCol) : 0;
                 long size = sizeCol >= 0 ? cursor.getLong(sizeCol) : 0;
                 int isMusic = isMusicCol >= 0 ? cursor.getInt(isMusicCol) : 1;
+                String path = dataCol >= 0 ? cursor.getString(dataCol) : "";
+                String displayName = displayCol >= 0 ? cursor.getString(displayCol) : null;
+                String ext = Song.extractExtension(path, displayName);
 
-                // Omite archivos vacíos o sonidos cortitos del sistema (notificaciones/tonos < 5s)
                 if (size <= 0) continue;
-                if (isMusic == 0 && dur < 5000) continue;
+                // Incluye formatos especiales (FLAC/APE/WV/MIDI/WMA) aunque MediaStore ponga IS_MUSIC=0
+                boolean specialFormat = ext.equals("flac") || ext.equals("opus") || ext.equals("wv")
+                        || ext.equals("ape") || ext.equals("wma") || ext.equals("aiff")
+                        || ext.equals("aif") || ext.equals("mid") || ext.equals("midi");
+                if (!specialFormat && isMusic == 0 && dur < 5000) continue;
 
                 String title = titleCol >= 0 ? cursor.getString(titleCol) : null;
-                String displayName = displayCol >= 0 ? cursor.getString(displayCol) : null;
                 if ((title == null || title.trim().isEmpty()) && displayName != null) {
                     int dot = displayName.lastIndexOf('.');
                     title = dot > 0 ? displayName.substring(0, dot) : displayName;
                 }
-                // Si el título es muy genérico o numérico de WhatsApp, prefiere nombre de archivo
                 if (displayName != null && (title == null || title.equalsIgnoreCase("<unknown>"))) {
                     int dot = displayName.lastIndexOf('.');
                     title = dot > 0 ? displayName.substring(0, dot) : displayName;
                 }
 
                 String artist = artistCol >= 0 ? cursor.getString(artistCol) : "";
+                String album = albumCol >= 0 ? cursor.getString(albumCol) : "";
+                long albumId = albumIdCol >= 0 ? cursor.getLong(albumIdCol) : 0;
+                String genre = (genreCol >= 0) ? cursor.getString(genreCol) : genreByAudioId.get(id);
                 long dateAdded = dateCol >= 0 ? cursor.getLong(dateCol) : 0;
-                String path = dataCol >= 0 ? cursor.getString(dataCol) : "";
                 String relPath = relCol >= 0 ? cursor.getString(relCol) : null;
                 if (relPath == null || relPath.trim().isEmpty()) {
                     relPath = deriveRelPathFromFullPath(path);
@@ -122,7 +151,8 @@ public class MusicScanner {
                 String folder = extractFolderName(path, relPath);
                 Uri contentUri = ContentUris.withAppendedId(collection, id);
 
-                Song song = new Song(id, title, artist, folder, relPath, path, contentUri, dur, size, dateAdded);
+                Song song = new Song(id, title, artist, album, genre, albumId,
+                        folder, relPath, path, contentUri, dur, size, dateAdded);
                 String customTitle = prefs.getCustomTitle(id);
                 if (customTitle != null && !customTitle.trim().isEmpty()) {
                     song.title = customTitle.trim();
@@ -134,6 +164,9 @@ public class MusicScanner {
             if (cursor != null) cursor.close();
         }
 
+        // Sincroniza con SQLite para conservar posiciones de reanudación e historial
+        LibraryDb.get(context).syncSongs(result);
+
         if (sortMode == Prefs.SORT_NAME) {
             Collections.sort(result, new Comparator<Song>() {
                 @Override
@@ -144,6 +177,40 @@ public class MusicScanner {
         }
 
         return result;
+    }
+
+    private static Map<Long, String> loadGenresMapLegacy(ContentResolver resolver) {
+        Map<Long, String> map = new HashMap<>();
+        Cursor gc = null;
+        try {
+            gc = resolver.query(MediaStore.Audio.Genres.EXTERNAL_CONTENT_URI,
+                    new String[]{MediaStore.Audio.Genres._ID, MediaStore.Audio.Genres.NAME},
+                    null, null, null);
+            if (gc == null) return map;
+            while (gc.moveToNext()) {
+                long gid = gc.getLong(0);
+                String gname = gc.getString(1);
+                if (gname == null || gname.trim().isEmpty()) continue;
+                Cursor mc = null;
+                try {
+                    Uri membersUri = MediaStore.Audio.Genres.Members.getContentUri("external", gid);
+                    mc = resolver.query(membersUri,
+                            new String[]{MediaStore.Audio.Genres.Members.AUDIO_ID}, null, null, null);
+                    if (mc != null) {
+                        while (mc.moveToNext()) {
+                            map.put(mc.getLong(0), gname.trim());
+                        }
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    if (mc != null) mc.close();
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (gc != null) gc.close();
+        }
+        return map;
     }
 
     private static String deriveRelPathFromFullPath(String fullPath) {
@@ -177,14 +244,56 @@ public class MusicScanner {
     public static List<FolderGroup> groupByFolder(List<Song> songs) {
         Map<String, FolderGroup> map = new HashMap<>();
         for (Song s : songs) {
-            String key = s.folder;
-            FolderGroup g = map.get(key);
+            FolderGroup g = map.get(s.folder);
             if (g == null) {
-                g = new FolderGroup(key, s.relPath);
-                map.put(key, g);
+                g = new FolderGroup(s.folder, s.relPath);
+                map.put(s.folder, g);
             }
             g.songs.add(s);
         }
+        return sortGroups(map);
+    }
+
+    public static List<FolderGroup> groupByAlbum(List<Song> songs) {
+        Map<String, FolderGroup> map = new HashMap<>();
+        for (Song s : songs) {
+            FolderGroup g = map.get(s.album);
+            if (g == null) {
+                g = new FolderGroup(s.album, "", s.artist);
+                map.put(s.album, g);
+            }
+            g.songs.add(s);
+        }
+        return sortGroups(map);
+    }
+
+    public static List<FolderGroup> groupByArtist(List<Song> songs) {
+        Map<String, FolderGroup> map = new HashMap<>();
+        for (Song s : songs) {
+            FolderGroup g = map.get(s.artist);
+            if (g == null) {
+                g = new FolderGroup(s.artist, "");
+                map.put(s.artist, g);
+            }
+            g.songs.add(s);
+        }
+        return sortGroups(map);
+    }
+
+    public static List<FolderGroup> groupByGenre(List<Song> songs) {
+        Map<String, FolderGroup> map = new HashMap<>();
+        for (Song s : songs) {
+            FolderGroup g = map.get(s.genre);
+            if (g == null) {
+                g = new FolderGroup(s.genre, "");
+                map.put(s.genre, g);
+            }
+            g.songs.add(s);
+        }
+        return sortGroups(map);
+    }
+
+    private static List<FolderGroup> sortGroups(Map<String, FolderGroup> map) {
         List<FolderGroup> list = new ArrayList<>(map.values());
         Collections.sort(list, new Comparator<FolderGroup>() {
             @Override

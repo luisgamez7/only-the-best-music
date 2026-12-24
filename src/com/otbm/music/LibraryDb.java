@@ -1,0 +1,370 @@
+package com.otbm.music;
+
+import android.content.ContentValues;
+import android.content.Context;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteOpenHelper;
+import android.net.Uri;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Base de datos SQLite local para la biblioteca de medios:
+ * - Guarda canciones, álbumes, artistas, géneros y carpetas.
+ * - Guarda la posición exacta de cada canción (continuar donde iba).
+ * - Guarda el historial de reproducción.
+ * - Guarda tus listas de reproducción personalizadas (compatibles con M3U/PLS).
+ */
+public class LibraryDb extends SQLiteOpenHelper {
+    private static final String DB_NAME = "otbm_library.db";
+    private static final int DB_VERSION = 1;
+
+    private static LibraryDb instance;
+
+    public static class PlaylistInfo {
+        public final long id;
+        public String name;
+        public final long createdAt;
+        public int songCount;
+
+        public PlaylistInfo(long id, String name, long createdAt, int songCount) {
+            this.id = id;
+            this.name = name;
+            this.createdAt = createdAt;
+            this.songCount = songCount;
+        }
+    }
+
+    public static class HistoryEntry {
+        public final long songId;
+        public final long playedAt;
+
+        public HistoryEntry(long songId, long playedAt) {
+            this.songId = songId;
+            this.playedAt = playedAt;
+        }
+    }
+
+    public static synchronized LibraryDb get(Context context) {
+        if (instance == null) {
+            instance = new LibraryDb(context.getApplicationContext());
+        }
+        return instance;
+    }
+
+    private LibraryDb(Context context) {
+        super(context, DB_NAME, null, DB_VERSION);
+    }
+
+    @Override
+    public void onCreate(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS songs ("
+                + "id INTEGER PRIMARY KEY,"
+                + "original_title TEXT,"
+                + "title TEXT,"
+                + "artist TEXT,"
+                + "album TEXT,"
+                + "genre TEXT,"
+                + "album_id INTEGER,"
+                + "folder TEXT,"
+                + "rel_path TEXT,"
+                + "path TEXT,"
+                + "uri TEXT,"
+                + "duration_ms INTEGER,"
+                + "size_bytes INTEGER,"
+                + "date_added INTEGER,"
+                + "last_pos_ms INTEGER DEFAULT 0,"
+                + "play_count INTEGER DEFAULT 0,"
+                + "last_played_at INTEGER DEFAULT 0"
+                + ")");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_songs_title ON songs(title)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_songs_artist ON songs(artist)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_songs_album ON songs(album)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_songs_genre ON songs(genre)");
+
+        db.execSQL("CREATE TABLE IF NOT EXISTS history ("
+                + "row_id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                + "song_id INTEGER,"
+                + "played_at INTEGER"
+                + ")");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_history_time ON history(played_at DESC)");
+
+        db.execSQL("CREATE TABLE IF NOT EXISTS playlists ("
+                + "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                + "name TEXT NOT NULL,"
+                + "created_at INTEGER"
+                + ")");
+
+        db.execSQL("CREATE TABLE IF NOT EXISTS playlist_items ("
+                + "playlist_id INTEGER,"
+                + "position INTEGER,"
+                + "song_id INTEGER,"
+                + "song_path TEXT,"
+                + "PRIMARY KEY (playlist_id, position)"
+                + ")");
+    }
+
+    @Override
+    public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+        // Conserva todos los datos en futuras migraciones
+    }
+
+    /**
+     * Sincroniza la biblioteca con los archivos escaneados conservando
+     * la posición guardada (last_pos_ms), play_count y last_played_at.
+     */
+    public void syncSongs(List<Song> scanned) {
+        SQLiteDatabase db = getWritableDatabase();
+        Map<Long, long[]> stats = new HashMap<>();
+        Cursor c = null;
+        try {
+            c = db.rawQuery("SELECT id, last_pos_ms, play_count, last_played_at FROM songs", null);
+            while (c.moveToNext()) {
+                stats.put(c.getLong(0), new long[]{c.getLong(1), c.getInt(2), c.getLong(3)});
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+
+        db.beginTransaction();
+        try {
+            for (Song s : scanned) {
+                long[] st = stats.get(s.id);
+                if (st != null) {
+                    s.lastPosMs = st[0];
+                    s.playCount = (int) st[1];
+                    s.lastPlayedAt = st[2];
+                }
+                ContentValues cv = new ContentValues();
+                cv.put("id", s.id);
+                cv.put("original_title", s.originalTitle);
+                cv.put("title", s.title);
+                cv.put("artist", s.artist);
+                cv.put("album", s.album);
+                cv.put("genre", s.genre);
+                cv.put("album_id", s.albumId);
+                cv.put("folder", s.folder);
+                cv.put("rel_path", s.relPath);
+                cv.put("path", s.path);
+                cv.put("uri", s.contentUri != null ? s.contentUri.toString() : "");
+                cv.put("duration_ms", s.durationMs);
+                cv.put("size_bytes", s.sizeBytes);
+                cv.put("date_added", s.dateAdded);
+                cv.put("last_pos_ms", s.lastPosMs);
+                cv.put("play_count", s.playCount);
+                cv.put("last_played_at", s.lastPlayedAt);
+                db.insertWithOnConflict("songs", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+            }
+            db.setTransactionSuccessful();
+        } catch (Exception ignored) {
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    public List<Song> loadCachedSongs() {
+        List<Song> list = new ArrayList<>();
+        SQLiteDatabase db = getReadableDatabase();
+        Cursor c = null;
+        try {
+            c = db.rawQuery("SELECT id, original_title, title, artist, album, genre, album_id, "
+                    + "folder, rel_path, path, uri, duration_ms, size_bytes, date_added, "
+                    + "last_pos_ms, play_count, last_played_at FROM songs", null);
+            while (c.moveToNext()) {
+                String uriStr = c.getString(10);
+                Uri uri = (uriStr != null && !uriStr.isEmpty()) ? Uri.parse(uriStr) : Uri.EMPTY;
+                Song s = new Song(
+                        c.getLong(0), c.getString(1), c.getString(3), c.getString(4),
+                        c.getString(5), c.getLong(6), c.getString(7), c.getString(8),
+                        c.getString(9), uri, c.getLong(11), c.getLong(12), c.getLong(13));
+                String customTitle = c.getString(2);
+                if (customTitle != null && !customTitle.trim().isEmpty()) {
+                    s.title = customTitle.trim();
+                }
+                s.lastPosMs = c.getLong(14);
+                s.playCount = c.getInt(15);
+                s.lastPlayedAt = c.getLong(16);
+                list.add(s);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return list;
+    }
+
+    public void updateSongPosition(long songId, long posMs) {
+        try {
+            SQLiteDatabase db = getWritableDatabase();
+            ContentValues cv = new ContentValues();
+            cv.put("last_pos_ms", Math.max(0, posMs));
+            db.update("songs", cv, "id=?", new String[]{String.valueOf(songId)});
+        } catch (Exception ignored) {}
+    }
+
+    public long getSongPosition(long songId) {
+        Cursor c = null;
+        try {
+            SQLiteDatabase db = getReadableDatabase();
+            c = db.rawQuery("SELECT last_pos_ms FROM songs WHERE id=?",
+                    new String[]{String.valueOf(songId)});
+            if (c.moveToFirst()) return c.getLong(0);
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return 0;
+    }
+
+    public void updateSongTitle(long songId, String newTitle) {
+        try {
+            SQLiteDatabase db = getWritableDatabase();
+            ContentValues cv = new ContentValues();
+            cv.put("title", newTitle);
+            db.update("songs", cv, "id=?", new String[]{String.valueOf(songId)});
+        } catch (Exception ignored) {}
+    }
+
+    public void recordPlayHistory(long songId) {
+        long now = System.currentTimeMillis();
+        try {
+            SQLiteDatabase db = getWritableDatabase();
+            db.execSQL("DELETE FROM history WHERE song_id=?", new Object[]{songId});
+            ContentValues h = new ContentValues();
+            h.put("song_id", songId);
+            h.put("played_at", now);
+            db.insert("history", null, h);
+            // Conserva los últimos 150 elementos del historial
+            db.execSQL("DELETE FROM history WHERE row_id NOT IN "
+                    + "(SELECT row_id FROM history ORDER BY played_at DESC LIMIT 150)");
+            db.execSQL("UPDATE songs SET play_count = play_count + 1, last_played_at = ? WHERE id = ?",
+                    new Object[]{now, songId});
+        } catch (Exception ignored) {}
+    }
+
+    public List<HistoryEntry> loadHistory(int limit) {
+        List<HistoryEntry> list = new ArrayList<>();
+        Cursor c = null;
+        try {
+            SQLiteDatabase db = getReadableDatabase();
+            c = db.rawQuery("SELECT song_id, played_at FROM history ORDER BY played_at DESC LIMIT ?",
+                    new String[]{String.valueOf(limit)});
+            while (c.moveToNext()) {
+                list.add(new HistoryEntry(c.getLong(0), c.getLong(1)));
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return list;
+    }
+
+    public void clearHistory() {
+        try {
+            getWritableDatabase().delete("history", null, null);
+        } catch (Exception ignored) {}
+    }
+
+    // ---- Listas de reproducción ----
+    public long createPlaylist(String name) {
+        ContentValues cv = new ContentValues();
+        cv.put("name", name.trim());
+        cv.put("created_at", System.currentTimeMillis());
+        return getWritableDatabase().insert("playlists", null, cv);
+    }
+
+    public void renamePlaylist(long playlistId, String newName) {
+        ContentValues cv = new ContentValues();
+        cv.put("name", newName.trim());
+        getWritableDatabase().update("playlists", cv, "id=?", new String[]{String.valueOf(playlistId)});
+    }
+
+    public void deletePlaylist(long playlistId) {
+        SQLiteDatabase db = getWritableDatabase();
+        db.delete("playlist_items", "playlist_id=?", new String[]{String.valueOf(playlistId)});
+        db.delete("playlists", "id=?", new String[]{String.valueOf(playlistId)});
+    }
+
+    public List<PlaylistInfo> loadPlaylists() {
+        List<PlaylistInfo> list = new ArrayList<>();
+        Cursor c = null;
+        try {
+            SQLiteDatabase db = getReadableDatabase();
+            c = db.rawQuery("SELECT p.id, p.name, p.created_at, COUNT(i.song_id) "
+                    + "FROM playlists p LEFT JOIN playlist_items i ON p.id = i.playlist_id "
+                    + "GROUP BY p.id ORDER BY p.name COLLATE NOCASE ASC", null);
+            while (c.moveToNext()) {
+                list.add(new PlaylistInfo(c.getLong(0), c.getString(1), c.getLong(2), c.getInt(3)));
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return list;
+    }
+
+    public void setPlaylistSongs(long playlistId, List<Song> songs) {
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            db.delete("playlist_items", "playlist_id=?", new String[]{String.valueOf(playlistId)});
+            for (int i = 0; i < songs.size(); i++) {
+                Song s = songs.get(i);
+                ContentValues cv = new ContentValues();
+                cv.put("playlist_id", playlistId);
+                cv.put("position", i);
+                cv.put("song_id", s.id);
+                cv.put("song_path", s.path);
+                db.insert("playlist_items", null, cv);
+            }
+            db.setTransactionSuccessful();
+        } catch (Exception ignored) {
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    public void addSongsToPlaylist(long playlistId, List<Song> toAdd) {
+        List<Long> existing = loadPlaylistSongIds(playlistId);
+        SQLiteDatabase db = getWritableDatabase();
+        int pos = existing.size();
+        db.beginTransaction();
+        try {
+            for (Song s : toAdd) {
+                if (existing.contains(s.id)) continue;
+                ContentValues cv = new ContentValues();
+                cv.put("playlist_id", playlistId);
+                cv.put("position", pos++);
+                cv.put("song_id", s.id);
+                cv.put("song_path", s.path);
+                db.insert("playlist_items", null, cv);
+                existing.add(s.id);
+            }
+            db.setTransactionSuccessful();
+        } catch (Exception ignored) {
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    public List<Long> loadPlaylistSongIds(long playlistId) {
+        List<Long> ids = new ArrayList<>();
+        Cursor c = null;
+        try {
+            SQLiteDatabase db = getReadableDatabase();
+            c = db.rawQuery("SELECT song_id FROM playlist_items WHERE playlist_id=? ORDER BY position ASC",
+                    new String[]{String.valueOf(playlistId)});
+            while (c.moveToNext()) {
+                ids.add(c.getLong(0));
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return ids;
+    }
+}

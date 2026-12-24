@@ -6,8 +6,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Guarda de forma local (sin internet) tus canciones marcadas,
- * el modo de reproducción, el tema y los ajustes del ecualizador.
+ * Guarda de forma local (sin internet) tus canciones marcadas, ocultas,
+ * nombres personalizados, última canción/cola, ajustes de reproducción y ecualizador.
  */
 public class Prefs {
     private static final String PREF_NAME = "otbm_prefs_v1";
@@ -21,6 +21,10 @@ public class Prefs {
     private static final String KEY_EQ_BANDS = "eq_bands";
     private static final String KEY_BASS_BOOST = "bass_boost";
     private static final String KEY_SORT_MODE = "sort_mode"; // 0=A-Z, 1=Recientes
+    private static final String KEY_LAST_SONG_ID = "last_song_id";
+    private static final String KEY_LAST_QUEUE_IDS = "last_queue_ids";
+    private static final String KEY_PLAYBACK_SPEED = "playback_speed";
+    private static final String KEY_CROSSFADE_SEC = "crossfade_sec";
 
     public static final int REPEAT_OFF = 0;
     public static final int REPEAT_ALL = 1;
@@ -39,11 +43,34 @@ public class Prefs {
     }
 
     public List<Long> loadMarkedIds() {
+        return loadIdList(KEY_MARKED_IDS);
+    }
+
+    public void saveMarkedIds(List<Long> ids) {
+        saveIdList(KEY_MARKED_IDS, ids);
+    }
+
+    public List<Long> loadHiddenIds() {
+        return loadIdList("hidden_ids");
+    }
+
+    public void saveHiddenIds(List<Long> ids) {
+        saveIdList("hidden_ids", ids);
+    }
+
+    public List<Long> loadLastQueueIds() {
+        return loadIdList(KEY_LAST_QUEUE_IDS);
+    }
+
+    public void saveLastQueueIds(List<Long> ids) {
+        saveIdList(KEY_LAST_QUEUE_IDS, ids);
+    }
+
+    private List<Long> loadIdList(String key) {
         List<Long> list = new ArrayList<>();
-        String raw = sp.getString(KEY_MARKED_IDS, "");
+        String raw = sp.getString(key, "");
         if (raw == null || raw.isEmpty()) return list;
-        String[] parts = raw.split(",");
-        for (String p : parts) {
+        for (String p : raw.split(",")) {
             try {
                 long id = Long.parseLong(p.trim());
                 if (!list.contains(id)) list.add(id);
@@ -52,13 +79,21 @@ public class Prefs {
         return list;
     }
 
-    public void saveMarkedIds(List<Long> ids) {
+    private void saveIdList(String key, List<Long> ids) {
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < ids.size(); i++) {
             if (i > 0) sb.append(',');
             sb.append(ids.get(i));
         }
-        sp.edit().putString(KEY_MARKED_IDS, sb.toString()).apply();
+        sp.edit().putString(key, sb.toString()).apply();
+    }
+
+    public long getLastSongId() {
+        return sp.getLong(KEY_LAST_SONG_ID, -1L);
+    }
+
+    public void setLastSongId(long id) {
+        sp.edit().putLong(KEY_LAST_SONG_ID, id).apply();
     }
 
     public boolean isOnlyMarked() {
@@ -101,6 +136,23 @@ public class Prefs {
         sp.edit().putInt(KEY_SORT_MODE, mode).apply();
     }
 
+    public float getPlaybackSpeed() {
+        return sp.getFloat(KEY_PLAYBACK_SPEED, 1.0f);
+    }
+
+    public void setPlaybackSpeed(float speed) {
+        float clamped = Math.max(0.25f, Math.min(4.0f, speed));
+        sp.edit().putFloat(KEY_PLAYBACK_SPEED, clamped).apply();
+    }
+
+    public int getCrossfadeSeconds() {
+        return sp.getInt(KEY_CROSSFADE_SEC, 0);
+    }
+
+    public void setCrossfadeSeconds(int sec) {
+        sp.edit().putInt(KEY_CROSSFADE_SEC, Math.max(0, Math.min(10, sec))).apply();
+    }
+
     public boolean isEqEnabled() {
         return sp.getBoolean(KEY_EQ_ENABLED, true);
     }
@@ -110,7 +162,7 @@ public class Prefs {
     }
 
     public int getEqPreset() {
-        return sp.getInt(KEY_EQ_PRESET, -1); // -1 = personalizado
+        return sp.getInt(KEY_EQ_PRESET, -1);
     }
 
     public void setEqPreset(int preset) {
@@ -142,7 +194,7 @@ public class Prefs {
     }
 
     public int getBassBoost() {
-        return sp.getInt(KEY_BASS_BOOST, 0); // 0..1000
+        return sp.getInt(KEY_BASS_BOOST, 0);
     }
 
     public void setBassBoost(int strength) {
@@ -160,27 +212,5 @@ public class Prefs {
         } else {
             titlesSp.edit().putString(key, newTitle.trim()).apply();
         }
-    }
-
-    public List<Long> loadHiddenIds() {
-        List<Long> list = new ArrayList<>();
-        String raw = sp.getString("hidden_ids", "");
-        if (raw == null || raw.isEmpty()) return list;
-        for (String p : raw.split(",")) {
-            try {
-                long id = Long.parseLong(p.trim());
-                if (!list.contains(id)) list.add(id);
-            } catch (NumberFormatException ignored) {}
-        }
-        return list;
-    }
-
-    public void saveHiddenIds(List<Long> ids) {
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < ids.size(); i++) {
-            if (i > 0) sb.append(',');
-            sb.append(ids.get(i));
-        }
-        sp.edit().putString("hidden_ids", sb.toString()).apply();
     }
 }

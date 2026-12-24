@@ -11,10 +11,11 @@ Reproductor de música local para Android (**gratis**, **rápido**, **sin intern
 - **Canción activa inconfundible:** barra lateral verde, borde resaltado, barras animadas de sonido, etiqueta **● SONANDO**, carpeta destacada y botón **⌖** para volver a la canción que suena.
 - **Tiempo en vivo y adelanto con el dedo siempre visibles:** reloj desde el primer segundo hasta el final y barra deslizable tanto en el mini-reproductor (mientras buscas canciones) como en el reproductor grande (con botones **-10s / +10s**).
 - **Eliminar y mover archivos entre carpetas (menú `⋮`):** quita canciones solo del reproductor (ocultas, reversible desde **Ocultas**) o elimínalas del teléfono (también de Files), y mueve una o varias canciones marcadas entre carpetas reales o crea carpetas nuevas dentro de `Music/`.
+- **Bloque 1 — Formatos y Biblioteca (v2.0):** base de datos SQLite local (`LibraryDb`), vistas **Audio / Álbumes / Artistas / Géneros / Carpetas / SD y USB / Listas / Historial**, búsqueda completa, carátulas incrustadas de álbum, listas de reproducción (**M3U/M3U8 y PLS**, importar y exportar) y **continuar donde iba** al reabrir la app. *(Soporta los formatos nativos de Android: MP3, FLAC, AAC, M4A, OGG, Opus, WAV y MIDI; WMA/APE/WV/AIFF se listan y avisan con claridad que requieren LibVLC si el teléfono no trae códec nativo).*
 - **100% local y privado:** no solicita permiso de internet.
 
 ## Cómo descargar e instalar en Android
-1. **Descarga directa (v1.4):** [OnlyTheBestMusic-v1.4.apk](https://github.com/luisgamez7/only-the-best-music/raw/main/descargas/OnlyTheBestMusic-v1.4.apk)
-2. En tu teléfono abre **Files** → **Descargas** → toca **OnlyTheBestMusic-v1.4.apk**.
+1. **Descarga directa (v2.0 — Bloque 1):** [OnlyTheBestMusic-v2.0.apk](https://github.com/luisgamez7/only-the-best-music/raw/main/descargas/OnlyTheBestMusic-v2.0.apk)
+2. En tu teléfono abre **Files** → **Descargas** → toca **OnlyTheBestMusic-v2.0.apk**.
 3. Si Android pide permiso para instalar desde esta fuente, actívalo en **Configuración**, vuelve atrás y pulsa **Instalar** (o **Actualizar**).
 4. Abre **Only The Best Music** y toca **Permitir** cuando te pida leer tu música local.
