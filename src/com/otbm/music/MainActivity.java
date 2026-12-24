@@ -4436,8 +4436,25 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                                 @Override
                                 public void onClick(View v) {
                                     dlg.dismiss();
-                                    if (e.isContainer) browseDlnaFolder(server, e.id, e.title);
-                                    else playNetworkUrl(e.title, e.url, server.name);
+                                    if (e.isContainer) {
+                                        browseDlnaFolder(server, e.id, e.title);
+                                    } else if (musicService != null) {
+                                        List<Song> dlnaQueue = new ArrayList<>();
+                                        int startIdx = 0;
+                                        for (DlnaClient.MediaEntry me : list) {
+                                            if (me.isContainer || me.url == null || me.url.isEmpty()) continue;
+                                            if (me == e) startIdx = dlnaQueue.size();
+                                            dlnaQueue.add(new Song(-Math.abs(me.url.hashCode()) - 1000L,
+                                                    me.title, server.name, "Red / DLNA", "Streaming", 0L,
+                                                    titleText, "Red/", me.url, Uri.parse(me.url), 0L, 0L, System.currentTimeMillis()));
+                                        }
+                                        if (!dlnaQueue.isEmpty()) {
+                                            prefs.setOnlyMarked(false);
+                                            musicService.playQueue(dlnaQueue, startIdx);
+                                            updateMiniPlayer();
+                                            Toast.makeText(MainActivity.this, "Conectando: " + e.title + "…", Toast.LENGTH_SHORT).show();
+                                        }
+                                    }
                                 }
                             }));
                         }
@@ -5754,21 +5771,35 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                     row.setOnClickListener(new View.OnClickListener() {
                         @Override public void onClick(View v) {
                             if (musicService == null) return;
-                            Song temp = new Song(-Math.abs(f.getAbsolutePath().hashCode()),
-                                    f.getName(), "Archivo local", "", "", 0,
-                                    f.getParentFile() != null ? f.getParentFile().getName() : "Audio",
-                                    "", f.getAbsolutePath(),
-                                    android.net.Uri.fromFile(f), 0, f.length(), f.lastModified() / 1000L);
-                            // Prefiere el Song real de la biblioteca si ya está indexado
-                            for (Song s : rawDeviceSongs) {
-                                if (f.getAbsolutePath().equalsIgnoreCase(s.path)) {
-                                    temp = s;
-                                    break;
+                            List<Song> folderQueue = new ArrayList<>();
+                            int startIdx = 0;
+                            for (Object entry : entries) {
+                                if (!(entry instanceof File)) continue;
+                                File ef = (File) entry;
+                                if (ef.isDirectory()) continue;
+                                Song itemSong = null;
+                                for (Song s : rawDeviceSongs) {
+                                    if (ef.getAbsolutePath().equalsIgnoreCase(s.path)) {
+                                        itemSong = s;
+                                        break;
+                                    }
                                 }
+                                if (itemSong == null) {
+                                    itemSong = new Song(-Math.abs(ef.getAbsolutePath().hashCode()),
+                                            ef.getName(), "Archivo local", "", "", 0,
+                                            ef.getParentFile() != null ? ef.getParentFile().getName() : "Audio",
+                                            "", ef.getAbsolutePath(),
+                                            android.net.Uri.fromFile(ef), 0, ef.length(), ef.lastModified() / 1000L);
+                                }
+                                if (ef.getAbsolutePath().equalsIgnoreCase(f.getAbsolutePath())) {
+                                    startIdx = folderQueue.size();
+                                }
+                                folderQueue.add(itemSong);
                             }
-                            List<Song> one = new ArrayList<>();
-                            one.add(temp);
-                            musicService.playQueue(one, 0);
+                            if (!folderQueue.isEmpty()) {
+                                prefs.setOnlyMarked(false);
+                                musicService.playQueue(folderQueue, startIdx);
+                            }
                         }
                     });
                 }
@@ -6081,11 +6112,9 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                     if (musicService == null) return;
                     if (markedTabMode) {
                         playMarkedQueue(position);
-                    } else if (isMarked(song.id) && prefs.isOnlyMarked()) {
-                        int idx = markedIds.indexOf(song.id);
-                        playMarkedQueue(Math.max(0, idx));
                     } else {
-                        musicService.playQueue(items, position);
+                        prefs.setOnlyMarked(false);
+                        musicService.playQueue(new ArrayList<>(items), position);
                     }
                 }
             });

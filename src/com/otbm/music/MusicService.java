@@ -463,7 +463,10 @@ public class MusicService extends Service implements
 
         try {
             final MediaPlayer np = createConfiguredPlayer();
-            if (nextSong.contentUri != null && !"file".equals(nextSong.contentUri.getScheme())) {
+            boolean isNextRemote = nextSong.path != null && (nextSong.path.startsWith("http://") || nextSong.path.startsWith("https://"));
+            if (isNextRemote) {
+                np.setDataSource(nextSong.path);
+            } else if (nextSong.contentUri != null && !"file".equals(nextSong.contentUri.getScheme())) {
                 np.setDataSource(getApplicationContext(), nextSong.contentUri);
             } else {
                 np.setDataSource(nextSong.path);
