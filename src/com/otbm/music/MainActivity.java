@@ -2971,17 +2971,32 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         dlgPlayBtn.setText(musicService.isPlaying() ? "⏸" : "▶");
 
         if (dlgArtImage != null && dlgFallbackIcon != null) {
-            dlgArtImage.setVisibility(View.GONE);
-            dlgFallbackIcon.setVisibility(View.VISIBLE);
-            ArtworkLoader.loadInto(this, s, dp(220), dlgArtImage, new ArtworkLoader.Callback() {
-                @Override
-                public void onLoaded(android.graphics.Bitmap bmp) {
-                    if (dlgArtImage != null && dlgFallbackIcon != null) {
-                        dlgArtImage.setVisibility(bmp != null ? View.VISIBLE : View.GONE);
-                        dlgFallbackIcon.setVisibility(bmp != null ? View.GONE : View.VISIBLE);
-                    }
+            android.graphics.Bitmap exactHd = ArtworkLoader.getExactCached(s, ArtworkLoader.BUCKET_LARGE);
+            if (exactHd != null) {
+                dlgArtImage.setTag(null);
+                dlgArtImage.setImageBitmap(exactHd);
+                dlgArtImage.setVisibility(View.VISIBLE);
+                dlgFallbackIcon.setVisibility(View.GONE);
+            } else {
+                android.graphics.Bitmap quickThumb = ArtworkLoader.getCached(s, ArtworkLoader.BUCKET_SMALL);
+                if (quickThumb != null) {
+                    dlgArtImage.setImageBitmap(quickThumb);
+                    dlgArtImage.setVisibility(View.VISIBLE);
+                    dlgFallbackIcon.setVisibility(View.GONE);
+                } else {
+                    dlgArtImage.setVisibility(View.GONE);
+                    dlgFallbackIcon.setVisibility(View.VISIBLE);
                 }
-            });
+                ArtworkLoader.loadInto(this, s, ArtworkLoader.BUCKET_LARGE, true, dlgArtImage, new ArtworkLoader.Callback() {
+                    @Override
+                    public void onLoaded(android.graphics.Bitmap bmp) {
+                        if (dlgArtImage != null && dlgFallbackIcon != null) {
+                            dlgArtImage.setVisibility(bmp != null ? View.VISIBLE : View.GONE);
+                            dlgFallbackIcon.setVisibility(bmp != null ? View.GONE : View.VISIBLE);
+                        }
+                    }
+                });
+            }
         }
 
         if (dlgSpeedBtn != null) {
@@ -5169,6 +5184,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         box.addView(makeMenuRow("🧹  Limpiar caché (" + AudioTechInfo.formatBytes(cacheBytes) + ")", cPrimary, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 AudioTechInfo.clearCacheDir(getCacheDir());
+                ArtworkLoader.clearMemoryAndMissing();
                 Toast.makeText(MainActivity.this, "Caché limpiada ✓ (tus canciones y listas siguen intactas)", Toast.LENGTH_SHORT).show();
                 dlg.dismiss();
             }

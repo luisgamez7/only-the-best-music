@@ -799,6 +799,7 @@ public class MusicService extends Service implements
             }
             player.prepareAsync();
             if (song.id > 0) prefs.setLastSongId(song.id);
+            preloadNearbyArtwork();
             if (autoStart) ensureForeground();
             notifyListeners();
         } catch (Exception e) {
@@ -814,6 +815,17 @@ public class MusicService extends Service implements
                 emitMessage("No se pudo abrir «" + song.title + "».");
             }
             notifyListeners();
+        }
+    }
+
+    private void preloadNearbyArtwork() {
+        if (queue.isEmpty() || currentIndex < 0) return;
+        int[] offsets = {0, 1, 2, -1};
+        for (int off : offsets) {
+            int idx = currentIndex + off;
+            if (idx >= 0 && idx < queue.size()) {
+                ArtworkLoader.preload(getApplicationContext(), queue.get(idx));
+            }
         }
     }
 
