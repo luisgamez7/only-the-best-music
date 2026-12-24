@@ -77,6 +77,8 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     private static final int REQ_PICK_SUB = 306;
     private static final int REQ_EXPORT_BACKUP = 307;
     private static final int REQ_IMPORT_BACKUP = 308;
+    private static final int REQ_TRASH_FILES = 309;
+    private static final int REQ_TRASH_VIDEOS = 310;
 
     private static final int TAB_EXPLORE = 0;
     private static final int TAB_MARKED = 1;
@@ -115,6 +117,8 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     private List<Long> hiddenIds = new ArrayList<>();
 
     private List<Song> pendingDeleteSongs = new ArrayList<>();
+    private List<Song> pendingTrashSongs = new ArrayList<>();
+    private List<VideoItem> pendingTrashVideos = new ArrayList<>();
     private List<Song> pendingMoveSongs = new ArrayList<>();
     private String pendingMoveDestRelPath = "";
     private List<Song> pendingExportSongs = new ArrayList<>();
@@ -281,6 +285,29 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             exportBackupToUri(data.getData());
         } else if (requestCode == REQ_IMPORT_BACKUP && resultCode == RESULT_OK && data != null && data.getData() != null) {
             importBackupFromUri(data.getData());
+        } else if (requestCode == REQ_TRASH_FILES) {
+            List<Song> targets = new ArrayList<>(pendingTrashSongs);
+            pendingTrashSongs.clear();
+            if (resultCode == RESULT_OK && !targets.isEmpty()) {
+                removeSongsFromMemoryAndQueue(targets);
+                Toast.makeText(this,
+                        targets.size() == 1
+                                ? "Enviada a la papelera ✓ (recuperable 30 días en Files)"
+                                : targets.size() + " enviadas a la papelera ✓ (recuperables 30 días en Files)",
+                        Toast.LENGTH_LONG).show();
+                loadSongsFromDevice();
+            } else {
+                Toast.makeText(this, "Cancelado: no se envió a la papelera", Toast.LENGTH_SHORT).show();
+            }
+        } else if (requestCode == REQ_TRASH_VIDEOS) {
+            List<VideoItem> targets = new ArrayList<>(pendingTrashVideos);
+            pendingTrashVideos.clear();
+            if (resultCode == RESULT_OK && !targets.isEmpty()) {
+                Toast.makeText(this, "Video enviado a la papelera ✓ (recuperable 30 días en Files)", Toast.LENGTH_LONG).show();
+                renderExploreTab();
+            } else {
+                Toast.makeText(this, "Cancelado", Toast.LENGTH_SHORT).show();
+            }
         }
     }
 
@@ -442,35 +469,90 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         rootLayout.addView(contentFrame, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // Barra rápida estilo VLC / WMP cuando hay canciones marcadas
+        // Barra rápida estilo VLC / Files: aparece al marcar canciones con Reproducir, Compartir, Mover y Papelera
         markedActionBar = new LinearLayout(this);
-        markedActionBar.setOrientation(LinearLayout.HORIZONTAL);
-        markedActionBar.setGravity(Gravity.CENTER_VERTICAL);
-        markedActionBar.setPadding(dp(14), dp(8), dp(14), dp(8));
+        markedActionBar.setOrientation(LinearLayout.VERTICAL);
+        markedActionBar.setPadding(dp(12), dp(8), dp(12), dp(8));
         markedActionBar.setBackgroundColor(cPrimarySoft);
         markedActionBar.setVisibility(View.GONE);
+
+        LinearLayout mTopRow = new LinearLayout(this);
+        mTopRow.setOrientation(LinearLayout.HORIZONTAL);
+        mTopRow.setGravity(Gravity.CENTER_VERTICAL);
 
         markedActionText = new TextView(this);
         markedActionText.setTextColor(cPrimary);
         markedActionText.setTextSize(14);
         markedActionText.setTypeface(null, Typeface.BOLD);
-        markedActionBar.addView(markedActionText, new LinearLayout.LayoutParams(
+        mTopRow.addView(markedActionText, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         markedPlayBtn = new TextView(this);
         markedPlayBtn.setText("▶ Reproducir marcadas");
         markedPlayBtn.setTextColor(Color.WHITE);
-        markedPlayBtn.setTextSize(13);
+        markedPlayBtn.setTextSize(12);
         markedPlayBtn.setTypeface(null, Typeface.BOLD);
-        markedPlayBtn.setPadding(dp(14), dp(8), dp(14), dp(8));
-        markedPlayBtn.setBackground(roundRect(cPrimary, 20, 0, 0));
+        markedPlayBtn.setPadding(dp(12), dp(7), dp(12), dp(7));
+        markedPlayBtn.setBackground(roundRect(cPrimary, 18, 0, 0));
         markedPlayBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 playMarkedQueue(0);
             }
         });
-        markedActionBar.addView(markedPlayBtn);
+        mTopRow.addView(markedPlayBtn);
+        markedActionBar.addView(mTopRow);
+
+        LinearLayout mQuickRow = new LinearLayout(this);
+        mQuickRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams mqLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mqLp.topMargin = dp(6);
+
+        TextView qShareBtn = new TextView(this);
+        qShareBtn.setText("📤 Compartir");
+        qShareBtn.setGravity(Gravity.CENTER);
+        qShareBtn.setTextColor(cGreen);
+        qShareBtn.setTextSize(12);
+        qShareBtn.setTypeface(null, Typeface.BOLD);
+        qShareBtn.setPadding(dp(8), dp(7), dp(8), dp(7));
+        qShareBtn.setBackground(roundRect(cSurface, 14, cBorder, Math.max(1, dp(0.5f))));
+        qShareBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { shareSongs(getMarkedSongs()); }
+        });
+        mQuickRow.addView(qShareBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView qMoveBtn = new TextView(this);
+        qMoveBtn.setText("📁 Mover");
+        qMoveBtn.setGravity(Gravity.CENTER);
+        qMoveBtn.setTextColor(cPrimary);
+        qMoveBtn.setTextSize(12);
+        qMoveBtn.setTypeface(null, Typeface.BOLD);
+        qMoveBtn.setPadding(dp(8), dp(7), dp(8), dp(7));
+        qMoveBtn.setBackground(roundRect(cSurface, 14, cBorder, Math.max(1, dp(0.5f))));
+        LinearLayout.LayoutParams qmLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        qmLp.leftMargin = dp(6);
+        qMoveBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showMoveDialog(getMarkedSongs()); }
+        });
+        mQuickRow.addView(qMoveBtn, qmLp);
+
+        TextView qTrashBtn = new TextView(this);
+        qTrashBtn.setText("🗑 Papelera");
+        qTrashBtn.setGravity(Gravity.CENTER);
+        qTrashBtn.setTextColor(Color.parseColor("#D93025"));
+        qTrashBtn.setTextSize(12);
+        qTrashBtn.setTypeface(null, Typeface.BOLD);
+        qTrashBtn.setPadding(dp(8), dp(7), dp(8), dp(7));
+        qTrashBtn.setBackground(roundRect(cSurface, 14, cBorder, Math.max(1, dp(0.5f))));
+        LinearLayout.LayoutParams qtLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        qtLp.leftMargin = dp(6);
+        qTrashBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showDeleteDialog(getMarkedSongs()); }
+        });
+        mQuickRow.addView(qTrashBtn, qtLp);
+
+        markedActionBar.addView(mQuickRow, mqLp);
         rootLayout.addView(markedActionBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -1605,47 +1687,63 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             brLp.topMargin = dp(8);
 
+            TextView shareBatchBtn = new TextView(this);
+            shareBatchBtn.setText("📤 Compartir");
+            shareBatchBtn.setGravity(Gravity.CENTER);
+            shareBatchBtn.setTextColor(cGreen);
+            shareBatchBtn.setTextSize(11);
+            shareBatchBtn.setTypeface(null, Typeface.BOLD);
+            shareBatchBtn.setPadding(dp(4), dp(10), dp(4), dp(10));
+            shareBatchBtn.setBackground(roundRect(cGreenSoft, 18, 0, 0));
+            shareBatchBtn.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { shareSongs(new ArrayList<>(markedSongs)); }
+            });
+            batchRow.addView(shareBatchBtn, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
             TextView moveBatchBtn = new TextView(this);
             moveBatchBtn.setText("📁 Mover");
             moveBatchBtn.setGravity(Gravity.CENTER);
             moveBatchBtn.setTextColor(cPrimary);
-            moveBatchBtn.setTextSize(12);
+            moveBatchBtn.setTextSize(11);
             moveBatchBtn.setTypeface(null, Typeface.BOLD);
-            moveBatchBtn.setPadding(dp(8), dp(10), dp(8), dp(10));
+            moveBatchBtn.setPadding(dp(4), dp(10), dp(4), dp(10));
             moveBatchBtn.setBackground(roundRect(cPrimarySoft, 18, 0, 0));
+            LinearLayout.LayoutParams mvLp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            mvLp.leftMargin = dp(6);
             moveBatchBtn.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) { showMoveDialog(new ArrayList<>(markedSongs)); }
             });
-            batchRow.addView(moveBatchBtn, new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            batchRow.addView(moveBatchBtn, mvLp);
 
             TextView savePlBtn = new TextView(this);
             savePlBtn.setText("💾 Lista");
             savePlBtn.setGravity(Gravity.CENTER);
-            savePlBtn.setTextColor(cGreen);
-            savePlBtn.setTextSize(12);
+            savePlBtn.setTextColor(cPrimary);
+            savePlBtn.setTextSize(11);
             savePlBtn.setTypeface(null, Typeface.BOLD);
-            savePlBtn.setPadding(dp(8), dp(10), dp(8), dp(10));
-            savePlBtn.setBackground(roundRect(cGreenSoft, 18, 0, 0));
+            savePlBtn.setPadding(dp(4), dp(10), dp(4), dp(10));
+            savePlBtn.setBackground(roundRect(cPrimarySoft, 18, 0, 0));
             LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            spLp.leftMargin = dp(8);
+            spLp.leftMargin = dp(6);
             savePlBtn.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) { showCreatePlaylistDialog(new ArrayList<>(markedSongs)); }
             });
             batchRow.addView(savePlBtn, spLp);
 
             TextView deleteBatchBtn = new TextView(this);
-            deleteBatchBtn.setText("🗑 Eliminar");
+            deleteBatchBtn.setText("🗑 Papelera");
             deleteBatchBtn.setGravity(Gravity.CENTER);
             deleteBatchBtn.setTextColor(Color.parseColor("#D93025"));
-            deleteBatchBtn.setTextSize(12);
+            deleteBatchBtn.setTextSize(11);
             deleteBatchBtn.setTypeface(null, Typeface.BOLD);
-            deleteBatchBtn.setPadding(dp(8), dp(10), dp(8), dp(10));
+            deleteBatchBtn.setPadding(dp(4), dp(10), dp(4), dp(10));
             deleteBatchBtn.setBackground(roundRect(prefs.isDarkTheme() ? Color.parseColor("#3B1D1B") : Color.parseColor("#FCE8E6"), 18, 0, 0));
             LinearLayout.LayoutParams dbLp = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            dbLp.leftMargin = dp(8);
+            dbLp.leftMargin = dp(6);
             deleteBatchBtn.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) { showDeleteDialog(new ArrayList<>(markedSongs)); }
             });
@@ -3632,6 +3730,16 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             }
         }));
 
+        box.addView(makeMenuRow("📤  Compartir archivo con otra app", cGreen, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dlg.dismiss();
+                List<Song> one = new ArrayList<>();
+                one.add(song);
+                shareSongs(one);
+            }
+        }));
+
         box.addView(makeMenuRow("🔍  Detalles técnicos del archivo", cText, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -3676,7 +3784,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             }
         }));
 
-        box.addView(makeMenuRow("🗑  Eliminar", Color.parseColor("#D93025"), new View.OnClickListener() {
+        box.addView(makeMenuRow("🗑  Enviar a papelera / Eliminar", Color.parseColor("#D93025"), new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 dlg.dismiss();
@@ -4266,6 +4374,16 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 });
                 row.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+                TextView shareStreamBtn = makeIconTapButton("📤", 16, cGreen);
+                shareStreamBtn.setContentDescription("Compartir enlace");
+                shareStreamBtn.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        shareStreamItem(item);
+                    }
+                });
+                row.addView(shareStreamBtn);
+
                 TextView delBtn = makeIconTapButton("🗑", 16, Color.parseColor("#D93025"));
                 delBtn.setOnClickListener(new View.OnClickListener() {
                     @Override
@@ -4721,6 +4839,28 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 meta.setTextColor(cTextMuted);
                 info.addView(meta);
                 row.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                TextView vShareBtn = makeIconTapButton("📤", 16, cGreen);
+                vShareBtn.setContentDescription("Compartir video");
+                vShareBtn.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { shareVideoItem(vItem); }
+                });
+                row.addView(vShareBtn);
+
+                TextView vMoreBtn = makeIconTapButton("⋮", 20, cTextMuted);
+                vMoreBtn.setTypeface(null, Typeface.BOLD);
+                vMoreBtn.setContentDescription("Opciones de video");
+                vMoreBtn.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { showVideoActionsDialog(vItem); }
+                });
+                row.addView(vMoreBtn);
+
+                row.setOnLongClickListener(new View.OnLongClickListener() {
+                    @Override public boolean onLongClick(View v) {
+                        showVideoActionsDialog(vItem);
+                        return true;
+                    }
+                });
 
                 row.setOnClickListener(new View.OnClickListener() {
                     @Override
@@ -5339,7 +5479,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         dlg.show();
     }
 
-    // ---- Eliminar: ocultar del reproductor (reversible) O borrar del teléfono ----
+    // ---- Papelera (recuperable 30 días en Files), ocultar o eliminar definitivamente + Compartir ----
     private void showDeleteDialog(final List<Song> targets) {
         if (targets == null || targets.isEmpty()) return;
         final Dialog dlg = new Dialog(this);
@@ -5351,7 +5491,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
 
         TextView heading = new TextView(this);
-        heading.setText(targets.size() == 1 ? "¿Qué deseas hacer?" : "Eliminar " + targets.size() + " canciones");
+        heading.setText(targets.size() == 1 ? "¿Qué deseas hacer?" : targets.size() + " canciones seleccionadas");
         heading.setTextSize(18);
         heading.setTypeface(null, Typeface.BOLD);
         heading.setTextColor(cText);
@@ -5359,13 +5499,21 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
 
         TextView desc = new TextView(this);
         desc.setText(targets.size() == 1
-                ? "«" + targets.get(0).title + "»\n\nPuedes solo quitarla de este reproductor (tu archivo queda seguro en Files) o eliminarla por completo del teléfono."
-                : "Puedes solo ocultarlas de este reproductor (tus archivos quedan seguros en Files) o eliminarlas por completo del teléfono.");
+                ? "«" + targets.get(0).title + "»\n\nRecomendado: envíala a la papelera (puedes recuperarla durante 30 días desde Files → Papelera)."
+                : "Recomendado: envíalas a la papelera (podrás recuperarlas durante 30 días desde Files → Papelera).");
         desc.setTextSize(13);
         desc.setTextColor(cTextMuted);
         desc.setLineSpacing(dp(2), 1f);
-        desc.setPadding(0, dp(8), 0, dp(16));
+        desc.setPadding(0, dp(8), 0, dp(14));
         box.addView(desc);
+
+        box.addView(makeMenuRow("🗑  Enviar a la papelera (30 días)", Color.parseColor("#E37400"), new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dlg.dismiss();
+                requestTrashSongs(targets);
+            }
+        }));
 
         box.addView(makeMenuRow("👁  Solo quitar del reproductor (seguro)", cPrimary, new View.OnClickListener() {
             @Override
@@ -5375,7 +5523,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             }
         }));
 
-        box.addView(makeMenuRow("🗑  Eliminar del teléfono (también de Files)", Color.parseColor("#D93025"), new View.OnClickListener() {
+        box.addView(makeMenuRow("✕  Eliminar definitivamente", Color.parseColor("#D93025"), new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 dlg.dismiss();
@@ -5391,13 +5539,233 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         cancel.setTextColor(cTextMuted);
         cancel.setPadding(dp(12), dp(10), dp(12), dp(6));
         cancel.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                dlg.dismiss();
-            }
+            @Override public void onClick(View v) { dlg.dismiss(); }
         });
         box.addView(cancel);
 
+        showRoundedDialog(dlg, box);
+    }
+
+    private void requestTrashSongs(List<Song> targets) {
+        if (targets == null || targets.isEmpty()) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                List<Uri> uris = new ArrayList<>();
+                for (Song s : targets) {
+                    if (s.contentUri != null && "content".equals(s.contentUri.getScheme())) {
+                        uris.add(s.contentUri);
+                    }
+                }
+                if (uris.isEmpty()) {
+                    Toast.makeText(this, "Este archivo no está en MediaStore; usa «Solo quitar» o bórralo desde Files.", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                pendingTrashSongs = new ArrayList<>(targets);
+                PendingIntent pi = MediaStore.createTrashRequest(getContentResolver(), uris, true);
+                startIntentSenderForResult(pi.getIntentSender(), REQ_TRASH_FILES, null, 0, 0, 0);
+            } catch (Exception e) {
+                pendingTrashSongs.clear();
+                AppLog.log(this, "Trash", "Error al enviar a papelera: " + e.getMessage());
+                Toast.makeText(this, "No se pudo mover a la papelera: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        } else {
+            Toast.makeText(this,
+                    "Tu versión de Android (<11) no tiene papelera del sistema. Se ocultará de forma segura del reproductor.",
+                    Toast.LENGTH_LONG).show();
+            hideSongsLocally(targets);
+        }
+    }
+
+    private void shareSongs(List<Song> targets) {
+        if (targets == null || targets.isEmpty()) {
+            Toast.makeText(this, "Primero marca o elige al menos un archivo", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            if (targets.size() == 1) {
+                Song s = targets.get(0);
+                if (s.path != null && (s.path.startsWith("http://") || s.path.startsWith("https://"))) {
+                    Intent tx = new Intent(Intent.ACTION_SEND);
+                    tx.setType("text/plain");
+                    tx.putExtra(Intent.EXTRA_TEXT, s.title + "\n" + s.path);
+                    startActivity(Intent.createChooser(tx, "Compartir enlace con…"));
+                    return;
+                }
+                Uri shareUri = ShareFileProvider.getShareableUri(this, s.contentUri, s.path);
+                if (shareUri == null) {
+                    Toast.makeText(this, "No se encontró el archivo para compartir", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                Intent si = new Intent(Intent.ACTION_SEND);
+                si.setType(ShareFileProvider.guessMimeType(s.path, "audio/*"));
+                si.putExtra(Intent.EXTRA_STREAM, shareUri);
+                si.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivity(Intent.createChooser(si, "Compartir «" + s.title + "» con…"));
+            } else {
+                ArrayList<Uri> uris = new ArrayList<>();
+                for (Song s : targets) {
+                    if (s.path != null && (s.path.startsWith("http://") || s.path.startsWith("https://"))) continue;
+                    Uri u = ShareFileProvider.getShareableUri(this, s.contentUri, s.path);
+                    if (u != null) uris.add(u);
+                }
+                if (uris.isEmpty()) {
+                    Toast.makeText(this, "No hay archivos locales disponibles para compartir", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                Intent si = new Intent(Intent.ACTION_SEND_MULTIPLE);
+                si.setType("audio/*");
+                si.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
+                si.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivity(Intent.createChooser(si, "Compartir " + uris.size() + " canciones con…"));
+            }
+        } catch (Exception e) {
+            AppLog.log(this, "Share", "Error al compartir: " + e.getMessage());
+            Toast.makeText(this, "No se pudo compartir: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void shareStreamItem(LibraryDb.StreamItem item) {
+        if (item == null) return;
+        try {
+            Intent tx = new Intent(Intent.ACTION_SEND);
+            tx.setType("text/plain");
+            tx.putExtra(Intent.EXTRA_TEXT, item.name + "\n" + item.url);
+            startActivity(Intent.createChooser(tx, "Compartir enlace con…"));
+        } catch (Exception e) {
+            Toast.makeText(this, "No hay apps disponibles para compartir", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void shareVideoItem(VideoItem v) {
+        if (v == null) return;
+        try {
+            Uri shareUri = ShareFileProvider.getShareableUri(this, v.contentUri, v.path);
+            if (shareUri == null) {
+                Toast.makeText(this, "No se pudo compartir este video", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            Intent si = new Intent(Intent.ACTION_SEND);
+            si.setType(ShareFileProvider.guessMimeType(v.path, "video/*"));
+            si.putExtra(Intent.EXTRA_STREAM, shareUri);
+            si.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(si, "Compartir video con…"));
+        } catch (Exception e) {
+            AppLog.log(this, "ShareVideo", "Error: " + e.getMessage());
+            Toast.makeText(this, "No se pudo compartir el video", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void showVideoActionsDialog(final VideoItem vItem) {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(18), dp(20), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView heading = new TextView(this);
+        heading.setText(vItem.title);
+        heading.setTextSize(16);
+        heading.setTypeface(null, Typeface.BOLD);
+        heading.setTextColor(cText);
+        heading.setMaxLines(2);
+        heading.setEllipsize(TextUtils.TruncateAt.END);
+        heading.setPadding(0, 0, 0, dp(10));
+        box.addView(heading);
+
+        box.addView(makeMenuRow("▶  Reproducir video", cPrimary, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                if (musicService != null && musicService.isPlaying()) musicService.pause();
+                Intent vi = new Intent(MainActivity.this, VideoPlayerActivity.class);
+                vi.putExtra("id", vItem.id);
+                vi.putExtra("title", vItem.title);
+                vi.putExtra("path", vItem.path);
+                vi.putExtra("uri", vItem.contentUri != null ? vItem.contentUri.toString() : "");
+                startActivity(vi);
+            }
+        }));
+        box.addView(makeMenuRow("📤  Compartir video con otra app", cGreen, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                shareVideoItem(vItem);
+            }
+        }));
+        box.addView(makeMenuRow("🗑  Enviar a la papelera (30 días)", Color.parseColor("#E37400"), new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                requestTrashVideo(vItem);
+            }
+        }));
+        showRoundedDialog(dlg, box);
+    }
+
+    private void requestTrashVideo(VideoItem vItem) {
+        if (vItem == null || vItem.contentUri == null) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                List<Uri> uris = new ArrayList<>();
+                uris.add(vItem.contentUri);
+                pendingTrashVideos.clear();
+                pendingTrashVideos.add(vItem);
+                PendingIntent pi = MediaStore.createTrashRequest(getContentResolver(), uris, true);
+                startIntentSenderForResult(pi.getIntentSender(), REQ_TRASH_VIDEOS, null, 0, 0, 0);
+            } catch (Exception e) {
+                pendingTrashVideos.clear();
+                Toast.makeText(this, "No se pudo mover el video a la papelera", Toast.LENGTH_SHORT).show();
+            }
+        } else {
+            Toast.makeText(this, "Android < 11 no tiene papelera del sistema; bórralo desde Files.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void showStorageFileActionsDialog(final File f, final Song matchedSong) {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(18), dp(20), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView heading = new TextView(this);
+        heading.setText(f.getName());
+        heading.setTextSize(16);
+        heading.setTypeface(null, Typeface.BOLD);
+        heading.setTextColor(cText);
+        heading.setMaxLines(2);
+        heading.setEllipsize(TextUtils.TruncateAt.END);
+        heading.setPadding(0, 0, 0, dp(10));
+        box.addView(heading);
+
+        final Song target = matchedSong != null ? matchedSong
+                : new Song(-Math.abs(f.getAbsolutePath().hashCode()), f.getName(), "Archivo local", "", "", 0,
+                        f.getParentFile() != null ? f.getParentFile().getName() : "Audio",
+                        "", f.getAbsolutePath(), Uri.fromFile(f), 0, f.length(), f.lastModified() / 1000L);
+
+        box.addView(makeMenuRow("📤  Compartir archivo con otra app", cGreen, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                List<Song> one = new ArrayList<>();
+                one.add(target);
+                shareSongs(one);
+            }
+        }));
+        if (matchedSong != null) {
+            box.addView(makeMenuRow("🗑  Enviar a la papelera (30 días)", Color.parseColor("#E37400"), new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    dlg.dismiss();
+                    List<Song> one = new ArrayList<>();
+                    one.add(matchedSong);
+                    requestTrashSongs(one);
+                }
+            }));
+            box.addView(makeMenuRow("🔍  Detalles técnicos", cPrimary, new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    dlg.dismiss();
+                    showSongTechInfoDialog(matchedSong);
+                }
+            }));
+        }
         showRoundedDialog(dlg, box);
     }
 
@@ -6357,6 +6725,45 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                     titleTv.setText(f.getName());
                     String ext = Song.extractExtension(f.getName(), f.getName()).toUpperCase(Locale.ROOT);
                     subTv.setText(ext + " · " + new Song(0, f.getName(), "", "", "", 0, "", "", f.getAbsolutePath(), null, 0, f.length(), 0).getFormattedSize());
+                    Song match = null;
+                    for (Song s : rawDeviceSongs) {
+                        if (f.getAbsolutePath().equalsIgnoreCase(s.path)) {
+                            match = s;
+                            break;
+                        }
+                    }
+                    final Song matchedFinal = match;
+                    TextView stShareBtn = makeIconTapButton("📤", 16, cGreen);
+                    stShareBtn.setContentDescription("Compartir archivo");
+                    stShareBtn.setOnClickListener(new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            Song t = matchedFinal != null ? matchedFinal
+                                    : new Song(-Math.abs(f.getAbsolutePath().hashCode()), f.getName(), "Archivo local", "", "", 0,
+                                            f.getParentFile() != null ? f.getParentFile().getName() : "Audio",
+                                            "", f.getAbsolutePath(), Uri.fromFile(f), 0, f.length(), f.lastModified() / 1000L);
+                            List<Song> one = new ArrayList<>();
+                            one.add(t);
+                            shareSongs(one);
+                        }
+                    });
+                    row.addView(stShareBtn);
+
+                    TextView stMoreBtn = makeIconTapButton("⋮", 20, cTextMuted);
+                    stMoreBtn.setTypeface(null, Typeface.BOLD);
+                    stMoreBtn.setContentDescription("Más opciones");
+                    stMoreBtn.setOnClickListener(new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            showStorageFileActionsDialog(f, matchedFinal);
+                        }
+                    });
+                    row.addView(stMoreBtn);
+
+                    row.setOnLongClickListener(new View.OnLongClickListener() {
+                        @Override public boolean onLongClick(View v) {
+                            showStorageFileActionsDialog(f, matchedFinal);
+                            return true;
+                        }
+                    });
                     row.setOnClickListener(new View.OnClickListener() {
                         @Override public void onClick(View v) {
                             if (musicService == null) return;

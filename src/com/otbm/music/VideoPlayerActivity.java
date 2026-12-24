@@ -231,6 +231,27 @@ public class VideoPlayerActivity extends Activity implements SurfaceHolder.Callb
         });
         topBar.addView(castBtn);
 
+        TextView shareBtn = makePill("📤", 0x33FFFFFF);
+        shareBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Uri shareUri = ShareFileProvider.getShareableUri(VideoPlayerActivity.this, videoUri, videoPath);
+                if (shareUri == null) {
+                    Toast.makeText(VideoPlayerActivity.this, "No se pudo compartir este video", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                Intent si = new Intent(Intent.ACTION_SEND);
+                si.setType(ShareFileProvider.guessMimeType(videoPath, "video/*"));
+                si.putExtra(Intent.EXTRA_STREAM, shareUri);
+                si.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                try {
+                    startActivity(Intent.createChooser(si, "Compartir video con…"));
+                } catch (Exception e) {
+                    Toast.makeText(VideoPlayerActivity.this, "No hay apps disponibles para compartir", Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+        topBar.addView(shareBtn, gapLeft(6));
+
         TextView infoBtn = makePill("⚙", 0x33FFFFFF);
         LinearLayout.LayoutParams ibLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
