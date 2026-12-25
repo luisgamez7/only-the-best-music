@@ -5149,6 +5149,23 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         });
         remTop.addView(remSw);
         remCard.addView(remTop);
+
+        TextView syncBtn = new TextView(this);
+        syncBtn.setText("🔄 Sincronizar solo canciones nuevas desde otro teléfono");
+        syncBtn.setTextSize(12);
+        syncBtn.setTypeface(null, Typeface.BOLD);
+        syncBtn.setGravity(Gravity.CENTER);
+        syncBtn.setTextColor(cPrimary);
+        syncBtn.setBackground(roundRect(cPrimarySoft, 12, 0, 0));
+        syncBtn.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams syLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        syLp.topMargin = dp(10);
+        syncBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showWifiSyncDialog(); }
+        });
+        remCard.addView(syncBtn, syLp);
+
         col.addView(remCard);
 
         // 2) Tarjeta Red Local (UPnP/DLNA, FTP, SMB)
@@ -6102,7 +6119,12 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     }
 
     private void showAboutChangelogDialog() {
-        String log = "v3.3 — Bloque 3: Letras LRCLIB, carátulas y subtítulos automáticos\n"
+        String log = "v3.4 — Bloque 4: Huella de audio, etiquetas en lote, fundidos y sync Wi-Fi\n"
+                + "• Detector de duplicados por huella de audio real (caza copias con otro nombre/calidad).\n"
+                + "• Editor de etiquetas en lote para MP3, FLAC (Vorbis Comment) y M4A.\n"
+                + "• Recortador con fundido de entrada y salida suave (0–5 s) para tonos perfectos.\n"
+                + "• Sincronización Wi-Fi con PIN que baja SOLO las canciones nuevas entre dos teléfonos.\n\n"
+                + "v3.3 — Bloque 3: Letras LRCLIB, carátulas y subtítulos automáticos\n"
                 + "• Descarga real de letras sincronizadas desde LRCLIB (sin API key).\n"
                 + "• Incrusta la letra (USLT + SYLT) dentro del archivo MP3 con opción de quitarla.\n"
                 + "• Buscador automático de carátulas HD (600×600) con vista previa antes de aplicar/incrustar.\n"
@@ -6401,6 +6423,15 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         }));
         box.addView(makeMenuRow("🖼  Buscar carátulas faltantes", cPrimary, new View.OnClickListener() {
             @Override public void onClick(View v) { dlg.dismiss(); showMissingCoversWizard(); }
+        }));
+        box.addView(makeMenuRow("🎧  Duplicados por huella de audio", cPrimary, new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); showAudioFingerprintDuplicatesDialog(); }
+        }));
+        box.addView(makeMenuRow("🏷  Editar etiquetas en lote (MP3/FLAC/M4A)", cGreen, new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); showBatchTagEditorDialog(getMarkedSongs()); }
+        }));
+        box.addView(makeMenuRow("🔄  Sincronizar canciones nuevas por Wi-Fi", cText, new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); showWifiSyncDialog(); }
         }));
 
         TextView close = new TextView(this);
@@ -7868,6 +7899,357 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         }
     }
 
+    // ---- v3.4 (Bloque 4): Duplicados por huella de audio, etiquetas en lote y sync Wi-Fi ----
+    private void showAudioFingerprintDuplicatesDialog() {
+        if (allSongs.isEmpty()) {
+            Toast.makeText(this, "No hay canciones cargadas", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final Dialog prog = new Dialog(this);
+        prog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        prog.setCancelable(false);
+        LinearLayout pbox = new LinearLayout(this);
+        pbox.setOrientation(LinearLayout.VERTICAL);
+        pbox.setPadding(dp(20), dp(18), dp(20), dp(14));
+        pbox.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView pt = new TextView(this);
+        pt.setText("🎧 Comparando huellas de sonido");
+        pt.setTextSize(17);
+        pt.setTypeface(null, Typeface.BOLD);
+        pt.setTextColor(cText);
+        pbox.addView(pt);
+
+        final TextView psub = new TextView(this);
+        psub.setText("Analizando el audio real para detectar copias aunque tengan otro nombre o calidad…");
+        psub.setTextSize(12);
+        psub.setTextColor(cTextMuted);
+        psub.setPadding(0, dp(4), 0, dp(10));
+        pbox.addView(psub);
+
+        final android.widget.ProgressBar pb = new android.widget.ProgressBar(
+                this, null, android.R.attr.progressBarStyleHorizontal);
+        pb.setMax(allSongs.size());
+        pbox.addView(pb);
+
+        final boolean[] cancelled = {false};
+        TextView stop = makeMenuRow("Detener", Color.parseColor("#D93025"), new View.OnClickListener() {
+            @Override public void onClick(View v) { cancelled[0] = true; prog.dismiss(); }
+        });
+        stop.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = dp(10);
+        stop.setLayoutParams(slp);
+        pbox.addView(stop);
+        showRoundedDialog(prog, pbox);
+
+        final List<Song> snap = new ArrayList<>(allSongs);
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final List<AudioFingerprintHelper.DuplicateMatch> matches = AudioFingerprintHelper.findAcousticDuplicates(
+                        MainActivity.this, snap, cancelled, new AudioFingerprintHelper.ProgressListener() {
+                            @Override public void onProgress(final int current, final int total, final String title) {
+                                runOnUiThread(new Runnable() {
+                                    @Override public void run() {
+                                        if (!prog.isShowing()) return;
+                                        pb.setMax(total);
+                                        pb.setProgress(current);
+                                        psub.setText(current + " / " + total + " · " + title);
+                                    }
+                                });
+                            }
+                        });
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (prog.isShowing()) prog.dismiss();
+                        if (!cancelled[0]) showAcousticMatchesPreviewDialog(matches);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void showAcousticMatchesPreviewDialog(final List<AudioFingerprintHelper.DuplicateMatch> matches) {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(18), dp(20), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView t = new TextView(this);
+        t.setText("🎧 Duplicados acústicos (" + matches.size() + ")");
+        t.setTextSize(17);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(cText);
+        box.addView(t);
+
+        if (matches.isEmpty()) {
+            TextView ok = new TextView(this);
+            ok.setText("¡No se detectaron canciones repetidas por sonido! Tu biblioteca está muy limpia. ✓");
+            ok.setTextSize(13);
+            ok.setTextColor(cGreen);
+            ok.setPadding(0, dp(12), 0, dp(12));
+            box.addView(ok);
+        } else {
+            TextView hint = new TextView(this);
+            hint.setText("Vista previa antes de borrar: se conserva la copia de mayor tamaño/calidad.");
+            hint.setTextSize(12);
+            hint.setTextColor(cTextMuted);
+            hint.setPadding(0, dp(3), 0, dp(10));
+            box.addView(hint);
+
+            final List<Song> copiesToTrash = new ArrayList<>();
+            ScrollView sv = new ScrollView(this);
+            LinearLayout inner = new LinearLayout(this);
+            inner.setOrientation(LinearLayout.VERTICAL);
+            for (AudioFingerprintHelper.DuplicateMatch m : matches) {
+                copiesToTrash.add(m.copy);
+                TextView row = new TextView(this);
+                row.setText("Similitud: " + m.similarityPct + "%\n"
+                        + "✓ Conservar: " + m.keep.title + " (" + m.keep.getFormattedSize() + ")\n"
+                        + "🗑 Copia: " + m.copy.title + " (" + m.copy.getFormattedSize() + ")");
+                row.setTextSize(12);
+                row.setTextColor(cText);
+                row.setBackground(roundRect(cSurfaceAlt, 12, 0, 0));
+                row.setPadding(dp(12), dp(10), dp(12), dp(10));
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rlp.bottomMargin = dp(8);
+                inner.addView(row, rlp);
+            }
+            sv.addView(inner);
+            box.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(240)));
+
+            TextView trashBtn = makeMenuRow("🗑  Enviar " + copiesToTrash.size() + " copias a la papelera", Color.WHITE, new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    dlg.dismiss();
+                    requestTrashSongs(copiesToTrash);
+                }
+            });
+            trashBtn.setGravity(Gravity.CENTER);
+            trashBtn.setBackground(roundRect(Color.parseColor("#D93025"), 12, 0, 0));
+            box.addView(trashBtn);
+        }
+
+        TextView close = new TextView(this);
+        close.setText("Cerrar");
+        close.setGravity(Gravity.CENTER);
+        close.setTextSize(14);
+        close.setTextColor(cTextMuted);
+        close.setPadding(dp(12), dp(8), dp(12), dp(4));
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); }
+        });
+        box.addView(close);
+        showRoundedDialog(dlg, box);
+    }
+
+    private void showBatchTagEditorDialog(final List<Song> targets) {
+        if (targets == null || targets.isEmpty()) {
+            Toast.makeText(this, "Primero marca al menos una canción con ✓ para editarlas en lote", Toast.LENGTH_LONG).show();
+            return;
+        }
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(18), dp(20), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView t = new TextView(this);
+        t.setText("🏷 Etiquetas en lote (" + targets.size() + " canciones)");
+        t.setTextSize(17);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(cText);
+        box.addView(t);
+
+        TextView sub = new TextView(this);
+        sub.setText("Deja vacío cualquier campo que NO quieras cambiar.\nEscribe directo en MP3 y FLAC; actualiza biblioteca/MediaStore en M4A.");
+        sub.setTextSize(12);
+        sub.setTextColor(cTextMuted);
+        sub.setPadding(0, dp(3), 0, dp(10));
+        box.addView(sub);
+
+        final EditText artistIn = makeBatchInput("Nuevo artista (opcional)");
+        final EditText albumIn = makeBatchInput("Nuevo álbum (opcional)");
+        final EditText genreIn = makeBatchInput("Nuevo género (opcional)");
+        final EditText yearIn = makeBatchInput("Año (opcional, ej. 2024)");
+        box.addView(artistIn);
+        box.addView(albumIn);
+        box.addView(genreIn);
+        box.addView(yearIn);
+
+        TextView applyBtn = makeMenuRow("✓  Aplicar a las " + targets.size() + " canciones", Color.WHITE, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                final UniversalTagEditor.BatchFields f = new UniversalTagEditor.BatchFields();
+                f.artist = artistIn.getText().toString().trim();
+                f.album = albumIn.getText().toString().trim();
+                f.genre = genreIn.getText().toString().trim();
+                f.year = yearIn.getText().toString().trim();
+                if (f.artist.isEmpty() && f.album.isEmpty() && f.genre.isEmpty() && f.year.isEmpty()) {
+                    Toast.makeText(MainActivity.this, "Escribe al menos un campo para cambiar", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                dlg.dismiss();
+                Toast.makeText(MainActivity.this, "Actualizando etiquetas en lote…", Toast.LENGTH_SHORT).show();
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        int mp3Ok = 0, flacOk = 0, dbOk = 0, err = 0;
+                        for (Song s : targets) {
+                            try {
+                                String mode = UniversalTagEditor.applyToSong(MainActivity.this, s, f);
+                                if ("mp3".equals(mode)) mp3Ok++;
+                                else if ("flac".equals(mode)) flacOk++;
+                                else dbOk++;
+                            } catch (Exception e) {
+                                err++;
+                                AppLog.log(MainActivity.this, "BatchTag", s.title + ": " + e.getMessage());
+                            }
+                        }
+                        final String summary = "Listo ✓ · MP3: " + mp3Ok + " · FLAC: " + flacOk
+                                + " · M4A/BD: " + dbOk + (err > 0 ? " · Fallos: " + err : "");
+                        runOnUiThread(new Runnable() {
+                            @Override public void run() {
+                                Toast.makeText(MainActivity.this, summary, Toast.LENGTH_LONG).show();
+                                loadSongsFromDevice();
+                            }
+                        });
+                    }
+                }).start();
+            }
+        });
+        applyBtn.setGravity(Gravity.CENTER);
+        applyBtn.setBackground(roundRect(cGreen, 12, 0, 0));
+        box.addView(applyBtn);
+
+        TextView cancel = new TextView(this);
+        cancel.setText("Cancelar");
+        cancel.setGravity(Gravity.CENTER);
+        cancel.setTextColor(cTextMuted);
+        cancel.setPadding(dp(12), dp(8), dp(12), dp(4));
+        cancel.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); }
+        });
+        box.addView(cancel);
+        showRoundedDialog(dlg, box);
+    }
+
+    private EditText makeBatchInput(String hint) {
+        EditText et = new EditText(this);
+        et.setHint(hint);
+        et.setTextColor(cText);
+        et.setHintTextColor(cTextMuted);
+        et.setSingleLine(true);
+        et.setBackground(roundRect(cSurfaceAlt, 12, cBorder, Math.max(1, dp(0.75f))));
+        et.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(8);
+        et.setLayoutParams(lp);
+        return et;
+    }
+
+    private void showWifiSyncDialog() {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(18), dp(20), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView t = new TextView(this);
+        t.setText("🔄 Sincronizar canciones nuevas por Wi-Fi");
+        t.setTextSize(16);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(cText);
+        box.addView(t);
+
+        TextView sub = new TextView(this);
+        sub.setText("En el otro teléfono enciende «Control remoto y envío por Wi-Fi» en 🌐 Red / Radio y escribe aquí su IP y PIN de 4 dígitos.\nSolo bajará las canciones que te falten, sin cables ni perder calidad.");
+        sub.setTextSize(12);
+        sub.setTextColor(cTextMuted);
+        sub.setPadding(0, dp(4), 0, dp(10));
+        box.addView(sub);
+
+        final EditText ipIn = makeBatchInput("IP del otro teléfono (ej. 192.168.1.45)");
+        final EditText pinIn = makeBatchInput("PIN de 4 dígitos (ej. 4821)");
+        box.addView(ipIn);
+        box.addView(pinIn);
+
+        final TextView statusTv = new TextView(this);
+        statusTv.setTextSize(12);
+        statusTv.setTextColor(cPrimary);
+        statusTv.setPadding(0, dp(4), 0, dp(8));
+        box.addView(statusTv);
+
+        final boolean[] cancelled = {false};
+        final TextView goBtn = makeMenuRow("🔄  Empezar sincronización", Color.WHITE, null);
+        goBtn.setGravity(Gravity.CENTER);
+        goBtn.setBackground(roundRect(cPrimary, 12, 0, 0));
+        goBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                final String ip = ipIn.getText().toString().trim();
+                final String pin = pinIn.getText().toString().trim();
+                if (ip.isEmpty() || pin.length() < 4) {
+                    Toast.makeText(MainActivity.this, "Escribe la IP y el PIN de 4 dígitos", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                goBtn.setEnabled(false);
+                statusTv.setText("Conectando con " + ip + "…");
+                final List<Song> snap = new ArrayList<>(allSongs);
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        try {
+                            final WifiSyncClient.SyncResult res = WifiSyncClient.syncNewSongs(
+                                    MainActivity.this, ip, pin, snap, cancelled, new WifiSyncClient.SyncCallback() {
+                                        @Override public void onProgress(final int done, final int total, final String fn) {
+                                            runOnUiThread(new Runnable() {
+                                                @Override public void run() {
+                                                    statusTv.setText("Bajando " + done + " / " + total + ": " + fn);
+                                                }
+                                            });
+                                        }
+                                    });
+                            runOnUiThread(new Runnable() {
+                                @Override public void run() {
+                                    goBtn.setEnabled(true);
+                                    statusTv.setTextColor(cGreen);
+                                    statusTv.setText("¡Sincronización lista! ✓\n• En otro teléfono: " + res.remoteTotal
+                                            + "\n• Nuevas descargadas: " + res.downloaded
+                                            + "\n• Ya las tenías (omitidas): " + res.skipped);
+                                    if (res.downloaded > 0) loadSongsFromDevice();
+                                }
+                            });
+                        } catch (final Exception e) {
+                            runOnUiThread(new Runnable() {
+                                @Override public void run() {
+                                    goBtn.setEnabled(true);
+                                    statusTv.setTextColor(Color.parseColor("#D93025"));
+                                    statusTv.setText("Error: " + e.getMessage());
+                                }
+                            });
+                        }
+                    }
+                }).start();
+            }
+        });
+        box.addView(goBtn);
+
+        TextView close = new TextView(this);
+        close.setText("Cerrar");
+        close.setGravity(Gravity.CENTER);
+        close.setTextColor(cTextMuted);
+        close.setPadding(dp(12), dp(8), dp(12), dp(4));
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { cancelled[0] = true; dlg.dismiss(); }
+        });
+        box.addView(close);
+        showRoundedDialog(dlg, box);
+    }
+
     // ---- v3.0: Recortador de audio y creador de tonos de llamada offline ----
     private void showTrimDialog(final Song song) {
         if (song == null) return;
@@ -7998,17 +8380,60 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         curBtns.addView(useCurB, u2);
         box.addView(curBtns, cbLp);
 
+        // v3.4 (Bloque 4): Fundido de entrada y salida suave (0–5 s)
+        final int[] fadeInSec = {0};
+        final int[] fadeOutSec = {0};
+        final TextView fiLabel = new TextView(this);
+        fiLabel.setText("Fundido de entrada: 0 s (sin fundido)");
+        fiLabel.setTextSize(12);
+        fiLabel.setTextColor(cTextMuted);
+        box.addView(fiLabel);
+        SeekBar fiSeek = new SeekBar(this);
+        fiSeek.setMax(5);
+        fiSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                fadeInSec[0] = p;
+                fiLabel.setText("Fundido de entrada: " + p + " s" + (p == 0 ? " (sin fundido)" : " (suave ✓)"));
+            }
+            @Override public void onStartTrackingTouch(SeekBar sb) {}
+            @Override public void onStopTrackingTouch(SeekBar sb) {}
+        });
+        box.addView(fiSeek);
+
+        final TextView foLabel = new TextView(this);
+        foLabel.setText("Fundido de salida: 0 s (sin fundido)");
+        foLabel.setTextSize(12);
+        foLabel.setTextColor(cTextMuted);
+        foLabel.setPadding(0, dp(6), 0, 0);
+        box.addView(foLabel);
+        SeekBar foSeek = new SeekBar(this);
+        foSeek.setMax(5);
+        foSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                fadeOutSec[0] = p;
+                foLabel.setText("Fundido de salida: " + p + " s" + (p == 0 ? " (sin fundido)" : " (suave ✓)"));
+            }
+            @Override public void onStartTrackingTouch(SeekBar sb) {}
+            @Override public void onStopTrackingTouch(SeekBar sb) {}
+        });
+        LinearLayout.LayoutParams folp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        folp.bottomMargin = dp(10);
+        box.addView(foSeek, folp);
+
         TextView cutBtn = makeMenuRow("✂  Guardar recorte en Music/Ringtones", Color.WHITE, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 dlg.dismiss();
-                Toast.makeText(MainActivity.this, "Recortando audio…", Toast.LENGTH_SHORT).show();
+                Toast.makeText(MainActivity.this,
+                        (fadeInSec[0] > 0 || fadeOutSec[0] > 0) ? "Recortando con fundido suave…" : "Recortando audio…",
+                        Toast.LENGTH_SHORT).show();
                 new Thread(new Runnable() {
                     @Override
                     public void run() {
                         try {
                             final AudioTrimmer.TrimResult res = AudioTrimmer.trim(
-                                    MainActivity.this, song, startMs[0], endMs[0]);
+                                    MainActivity.this, song, startMs[0], endMs[0], fadeInSec[0], fadeOutSec[0]);
                             runOnUiThread(new Runnable() {
                                 @Override
                                 public void run() {

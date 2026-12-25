@@ -133,6 +133,10 @@ public class RemoteServer {
                     handleDownload(s, ms, path);
                     return;
                 }
+                if (path.startsWith("/api/manifest")) {
+                    sendResponse(s, "200 OK", "application/json; charset=utf-8", buildManifestJson(ms));
+                    return;
+                }
                 if (path.startsWith("/api/cmd")) {
                     String cmd = queryParam(path, "c");
                     String idxStr = queryParam(path, "i");
@@ -170,16 +174,18 @@ public class RemoteServer {
             return;
         }
         String idxStr = queryParam(path, "i");
-        int idx = ms.getCurrentIndex();
+        List<Song> sourceList = "1".equals(queryParam(path, "lib"))
+                ? LibraryDb.get(ctx).loadCachedSongs()
+                : (ms != null ? ms.getQueue() : new java.util.ArrayList<Song>());
+        int idx = ms != null ? ms.getCurrentIndex() : 0;
         if (idxStr != null) {
             try { idx = Integer.parseInt(idxStr); } catch (Exception ignored) {}
         }
-        List<Song> q = ms.getQueue();
-        if (idx < 0 || idx >= q.size()) {
+        if (idx < 0 || idx >= sourceList.size()) {
             sendResponse(s, "404 Not Found", "text/plain", "Cancion no encontrada");
             return;
         }
-        Song sg = q.get(idx);
+        Song sg = sourceList.get(idx);
         java.io.File f = new java.io.File(sg.path);
         if (!f.exists() || !f.canRead()) {
             sendResponse(s, "404 Not Found", "text/plain", "Archivo no disponible");
@@ -199,6 +205,29 @@ public class RemoteServer {
             while ((n = fis.read(buf)) > 0) os.write(buf, 0, n);
         }
         os.flush();
+    }
+
+    private String buildManifestJson(MusicService ms) {
+        List<Song> songs = LibraryDb.get(ctx).loadCachedSongs();
+        StringBuilder sb = new StringBuilder("{\"songs\":[");
+        boolean first = true;
+        for (int i = 0; i < songs.size(); i++) {
+            Song sg = songs.get(i);
+            if (sg.path == null || sg.path.startsWith("http://") || sg.path.startsWith("https://")) continue;
+            java.io.File f = new java.io.File(sg.path);
+            if (!f.exists() || !f.canRead()) continue;
+            if (!first) sb.append(',');
+            first = false;
+            sb.append("{\"idx\":").append(i)
+                    .append(",\"title\":\"").append(escJson(sg.title))
+                    .append("\",\"artist\":\"").append(escJson(sg.artist))
+                    .append("\",\"file\":\"").append(escJson(f.getName()))
+                    .append("\",\"durSec\":").append(sg.durationMs / 1000L)
+                    .append(",\"size\":").append(f.length())
+                    .append("}");
+        }
+        sb.append("]}");
+        return sb.toString();
     }
 
     private void handleUpload(Socket s, String path, long contentLength) throws Exception {

@@ -20,7 +20,7 @@ import java.util.Map;
  */
 public class LibraryDb extends SQLiteOpenHelper {
     private static final String DB_NAME = "otbm_library.db";
-    private static final int DB_VERSION = 5;
+    private static final int DB_VERSION = 6;
 
     private static LibraryDb instance;
 
@@ -163,6 +163,11 @@ public class LibraryDb extends SQLiteOpenHelper {
                 + "song_id INTEGER PRIMARY KEY,"
                 + "lyrics_text TEXT,"
                 + "source TEXT,"
+                + "updated_at INTEGER"
+                + ")");
+        db.execSQL("CREATE TABLE IF NOT EXISTS audio_fp ("
+                + "song_id INTEGER PRIMARY KEY,"
+                + "fp TEXT,"
                 + "updated_at INTEGER"
                 + ")");
     }
@@ -791,6 +796,59 @@ public class LibraryDb extends SQLiteOpenHelper {
             if (c != null) c.close();
         }
         return out;
+    }
+
+    // ---- Huellas acústicas de audio y edición de metadatos en lote (v3.4 — Bloque 4) ----
+    public float[] getAudioFingerprint(long songId) {
+        Cursor c = null;
+        try {
+            SQLiteDatabase db = getReadableDatabase();
+            createV32Tables(db);
+            c = db.rawQuery("SELECT fp FROM audio_fp WHERE song_id=?", new String[]{String.valueOf(songId)});
+            if (c.moveToFirst()) {
+                String raw = c.getString(0);
+                if (raw == null || raw.isEmpty()) return null;
+                String[] parts = raw.split(",");
+                float[] out = new float[parts.length];
+                for (int i = 0; i < parts.length; i++) out[i] = Float.parseFloat(parts[i]);
+                return out;
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return null;
+    }
+
+    public void saveAudioFingerprint(long songId, float[] fp) {
+        if (songId <= 0 || fp == null || fp.length == 0) return;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < fp.length; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(String.format(java.util.Locale.US, "%.4f", fp[i]));
+        }
+        try {
+            SQLiteDatabase db = getWritableDatabase();
+            createV32Tables(db);
+            ContentValues cv = new ContentValues();
+            cv.put("song_id", songId);
+            cv.put("fp", sb.toString());
+            cv.put("updated_at", System.currentTimeMillis());
+            db.insertWithOnConflict("audio_fp", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+        } catch (Exception ignored) {}
+    }
+
+    public void updateSongMetadataLocal(long songId, String artist, String album, String genre) {
+        if (songId <= 0) return;
+        try {
+            ContentValues cv = new ContentValues();
+            if (artist != null && !artist.isEmpty()) cv.put("artist", artist);
+            if (album != null && !album.isEmpty()) cv.put("album", album);
+            if (genre != null && !genre.isEmpty()) cv.put("genre", genre);
+            if (cv.size() > 0) {
+                getWritableDatabase().update("songs", cv, "id=?", new String[]{String.valueOf(songId)});
+            }
+        } catch (Exception ignored) {}
     }
 
     public static long getDatabaseSizeBytes(Context ctx) {
