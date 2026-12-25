@@ -103,6 +103,7 @@ public class MusicService extends Service implements
     private boolean vlcFallbackAttempted = false;
     private float activeReplayGainDb = 0f;
     private boolean vlcCrossfadeTriggered = false;
+    private String activeEqProfileBadge = "";
 
     private List<Song> queue = new ArrayList<>();
     private int currentIndex = -1;
@@ -356,7 +357,7 @@ public class MusicService extends Service implements
             try {
                 DynamicsProcessing.Config cfg = new DynamicsProcessing.Config.Builder(
                         DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
-                        2, false, 0, true, 1, false, 0, true).build();
+                        2, true, 10, true, 1, false, 0, true).build();
                 dynamicsProcessing = new DynamicsProcessing(0, sessionId, cfg);
                 // Compresor multibanda suave + limitador anti-distorsión
                 DynamicsProcessing.MbcBand band = new DynamicsProcessing.MbcBand(
@@ -365,7 +366,7 @@ public class MusicService extends Service implements
                 DynamicsProcessing.Limiter lim = new DynamicsProcessing.Limiter(
                         true, true, 0, 1.0f, 60.0f, 10.0f, -1.5f, 0.0f);
                 dynamicsProcessing.setLimiterAllChannelsTo(lim);
-                dynamicsProcessing.setEnabled(prefs.isEqEnabled() && prefs.isCompressorEnabled());
+                apply10BandToDsp();
             } catch (Exception ignored) {
                 dynamicsProcessing = null;
             }
@@ -892,6 +893,7 @@ public class MusicService extends Service implements
         pendingSeekMs = Math.max(0, startPosMs);
         autoStartOnPrepared = autoStart;
         activeReplayGainDb = computeGainDbForSong(song);
+        applyAutoEqProfileForSong(song);
 
         boolean shouldUseVlc = prefs.isForceLibVlc() || !song.isNativeAndroidCodec();
         if (shouldUseVlc && tryStartWithLibVlc(song, startPosMs, autoStart)) {
@@ -1073,6 +1075,7 @@ public class MusicService extends Service implements
                 prefs.setLastSongId(nextCur.id);
             }
             activeReplayGainDb = computeGainDbForSong(nextCur);
+            applyAutoEqProfileForSong(nextCur);
             applyEffectiveVolume(1f);
             isPlayingNow = true;
             isPrepared = true;
@@ -1276,6 +1279,7 @@ public class MusicService extends Service implements
 
     public void applySavedEq() {
         boolean on = prefs.isEqEnabled();
+        boolean use10 = prefs.isEq10BandMode() && dynamicsProcessing != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P;
         if (equalizer != null) {
             try {
                 short numBands = equalizer.getNumberOfBands();
@@ -1287,7 +1291,7 @@ public class MusicService extends Service implements
                     if (val > range[1]) val = range[1];
                     equalizer.setBandLevel(i, val);
                 }
-                equalizer.setEnabled(on);
+                equalizer.setEnabled(on && !use10);
             } catch (Exception ignored) {}
         }
         if (bassBoost != null) {
@@ -1327,9 +1331,7 @@ public class MusicService extends Service implements
             } catch (Exception ignored) {}
         }
         if (dynamicsProcessing != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            try {
-                dynamicsProcessing.setEnabled(on && prefs.isCompressorEnabled());
-            } catch (Exception ignored) {}
+            apply10BandToDsp();
         }
         syncVlcEq();
         applyEffectiveVolume(1f);
@@ -1337,12 +1339,13 @@ public class MusicService extends Service implements
 
     public void setEqEnabled(boolean enabled) {
         prefs.setEqEnabled(enabled);
-        try { if (equalizer != null) equalizer.setEnabled(enabled); } catch (Exception ignored) {}
+        boolean use10 = prefs.isEq10BandMode() && dynamicsProcessing != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P;
+        try { if (equalizer != null) equalizer.setEnabled(enabled && !use10); } catch (Exception ignored) {}
         try { if (bassBoost != null) bassBoost.setEnabled(enabled); } catch (Exception ignored) {}
         try { if (virtualizer != null) virtualizer.setEnabled(enabled && prefs.getVirtualizer() > 0); } catch (Exception ignored) {}
         try { if (presetReverb != null) presetReverb.setEnabled(enabled && prefs.getReverbPreset() > 0); } catch (Exception ignored) {}
         if (dynamicsProcessing != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            try { dynamicsProcessing.setEnabled(enabled && prefs.isCompressorEnabled()); } catch (Exception ignored) {}
+            apply10BandToDsp();
         }
         syncVlcEq();
         applyEffectiveVolume(1f);
@@ -1438,6 +1441,11 @@ public class MusicService extends Service implements
         }
         prefs.setEqPreset(-1);
         prefs.setNamedEqPreset("Plano");
+        prefs.saveEq10Bands(new short[10]);
+        prefs.setEqPreampDb(0f);
+        if (dynamicsProcessing != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            apply10BandToDsp();
+        }
         setBassBoostStrength(0);
         setVirtualizerStrength(0);
         setReverbPreset((short) 0);
@@ -1524,9 +1532,7 @@ public class MusicService extends Service implements
     public void setCompressorEnabled(boolean enabled) {
         prefs.setCompressorEnabled(enabled);
         if (dynamicsProcessing != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            try {
-                dynamicsProcessing.setEnabled(prefs.isEqEnabled() && enabled);
-            } catch (Exception ignored) {}
+            apply10BandToDsp();
         }
     }
 
@@ -1811,12 +1817,139 @@ public class MusicService extends Service implements
 
     private void syncVlcEq() {
         if (vlcBridge == null || !useVlcForCurrent) return;
-        short num = 5;
-        if (equalizer != null) {
-            try { num = equalizer.getNumberOfBands(); } catch (Exception ignored) {}
+        short[] bands;
+        if (prefs.isEq10BandMode()) {
+            bands = prefs.loadEq10Bands();
+        } else {
+            short num = 5;
+            if (equalizer != null) {
+                try { num = equalizer.getNumberOfBands(); } catch (Exception ignored) {}
+            }
+            bands = prefs.loadEqBands(num);
         }
-        short[] bands = prefs.loadEqBands(num);
-        vlcBridge.applyEqBandsMb(prefs.isEqEnabled(), bands, prefs.getBassBoost());
+        vlcBridge.applyEqBandsMb(prefs.isEqEnabled(), bands, prefs.getEqPreampDb(), prefs.getBassBoost());
+    }
+
+    // ---- Ecualizador 10 bandas + Preamplificador + Auto por canción/género (v3.2 — Bloque 2) ----
+    public boolean is10BandDspSupported() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && dynamicsProcessing != null;
+    }
+
+    public String getActiveEqProfileBadge() {
+        return activeEqProfileBadge != null ? activeEqProfileBadge : "";
+    }
+
+    private void apply10BandToDsp() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P || dynamicsProcessing == null) return;
+        try {
+            boolean eqOn = prefs.isEqEnabled();
+            boolean use10 = eqOn && prefs.isEq10BandMode();
+            boolean compOn = eqOn && prefs.isCompressorEnabled();
+            dynamicsProcessing.setInputGainAllChannelsTo(use10 ? prefs.getEqPreampDb() : 0f);
+            short[] b10 = prefs.loadEq10Bands();
+            float[] cutoffs = {44f, 88f, 177f, 355f, 707f, 1414f, 2828f, 5657f, 11314f, 20000f};
+            for (int i = 0; i < 10; i++) {
+                float db = use10 ? (b10[i] / 100f) : 0f;
+                db = Math.max(-12f, Math.min(12f, db));
+                DynamicsProcessing.EqBand band = new DynamicsProcessing.EqBand(use10, cutoffs[i], db);
+                dynamicsProcessing.setPreEqBandAllChannelsTo(i, band);
+            }
+            dynamicsProcessing.setEnabled(use10 || compOn);
+        } catch (Exception ignored) {}
+    }
+
+    public void setEq10BandLevel(int bandIdx, short levelMb) {
+        if (bandIdx < 0 || bandIdx >= 10) return;
+        short[] b10 = prefs.loadEq10Bands();
+        short clamped = (short) Math.max(-1200, Math.min(1200, levelMb));
+        b10[bandIdx] = clamped;
+        prefs.saveEq10Bands(b10);
+        prefs.setEqPreset(-1);
+        prefs.setNamedEqPreset("");
+        // Mantiene sincronizada una curva aproximada de 5 bandas como respaldo
+        short[] b5 = new short[5];
+        for (int i = 0; i < 5; i++) b5[i] = (short) ((b10[i * 2] + b10[i * 2 + 1]) / 2);
+        prefs.saveEqBands(b5);
+        apply10BandToDsp();
+        syncVlcEq();
+    }
+
+    public void setEqPreampDb(float db) {
+        prefs.setEqPreampDb(db);
+        apply10BandToDsp();
+        syncVlcEq();
+    }
+
+    public void applyEq10BandPreset(String name, short[] curve10) {
+        if (curve10 == null || curve10.length < 10) return;
+        prefs.setEqPreset(-1);
+        prefs.setNamedEqPreset(name);
+        prefs.saveEq10Bands(curve10);
+        short[] b5 = new short[5];
+        for (int i = 0; i < 5; i++) b5[i] = (short) ((curve10[i * 2] + curve10[i * 2 + 1]) / 2);
+        prefs.saveEqBands(b5);
+        applySavedEq();
+    }
+
+    public boolean saveEqProfileForCurrentSong() {
+        Song cur = getCurrentSong();
+        if (cur == null || cur.id <= 0) return false;
+        db.saveSongEqProfile(cur.id, cur.title, prefs.loadEq10Bands(), prefs.getEqPreampDb());
+        activeEqProfileBadge = "EQ Canción";
+        notifyListeners();
+        return true;
+    }
+
+    public boolean saveEqProfileForCurrentGenre() {
+        Song cur = getCurrentSong();
+        if (cur == null || cur.genre == null || cur.genre.trim().isEmpty()) return false;
+        db.saveGenreEqProfile(cur.genre, prefs.loadEq10Bands(), prefs.getEqPreampDb());
+        activeEqProfileBadge = "EQ Género";
+        notifyListeners();
+        return true;
+    }
+
+    private void applyAutoEqProfileForSong(Song song) {
+        activeEqProfileBadge = "";
+        if (song == null) return;
+        if (prefs.isAutoEqSongGenreEnabled()) {
+            LibraryDb.EqProfileEntry sp = song.id > 0 ? db.getSongEqProfile(song.id) : null;
+            if (sp != null) {
+                prefs.saveEq10Bands(sp.bands10);
+                prefs.setEqPreampDb(sp.preampDb);
+                short[] b5 = new short[5];
+                for (int i = 0; i < 5; i++) b5[i] = (short) ((sp.bands10[i * 2] + sp.bands10[i * 2 + 1]) / 2);
+                prefs.saveEqBands(b5);
+                activeEqProfileBadge = "EQ Canción";
+                applySavedEq();
+                return;
+            }
+            if (song.genre != null && !song.genre.trim().isEmpty() && !"Sin género".equalsIgnoreCase(song.genre.trim())) {
+                LibraryDb.EqProfileEntry gp = db.getGenreEqProfile(song.genre);
+                if (gp != null) {
+                    prefs.saveEq10Bands(gp.bands10);
+                    prefs.setEqPreampDb(gp.preampDb);
+                    short[] b5 = new short[5];
+                    for (int i = 0; i < 5; i++) b5[i] = (short) ((gp.bands10[i * 2] + gp.bands10[i * 2 + 1]) / 2);
+                    prefs.saveEqBands(b5);
+                    activeEqProfileBadge = "EQ Género";
+                    applySavedEq();
+                    return;
+                }
+            }
+        }
+        if (prefs.isAutoOutputProfileEnabled()) {
+            String nowOut = getCurrentOutputKey();
+            if (prefs.hasOutputProfile(nowOut)) {
+                short num = 5;
+                if (equalizer != null) {
+                    try { num = equalizer.getNumberOfBands(); } catch (Exception ignored) {}
+                }
+                prefs.applyOutputProfileToCurrentPrefs(nowOut, num);
+                activeEqProfileBadge = "EQ " + getCurrentOutputLabel();
+                applySavedEq();
+            }
+        }
     }
 
     // ---- Bucle A–B (v3.0) ----

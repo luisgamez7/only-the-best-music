@@ -302,8 +302,8 @@ public class VlcAudioBridge {
         }
     }
 
-    /** Aplica las bandas actuales del ecualizador (en mB) al ecualizador interno de 10 bandas de LibVLC. */
-    public void applyEqBandsMb(boolean enabled, short[] bandsMb, int bassBoostStrength) {
+    /** Aplica las bandas actuales del ecualizador (en mB) y preamplificador (dB) al ecualizador nativo de 10 bandas de LibVLC. */
+    public void applyEqBandsMb(boolean enabled, short[] bandsMb, float preampDb, int bassBoostStrength) {
         if (vlcPlayer == null || vlcPlayer.isReleased()) return;
         try {
             if (!enabled) {
@@ -311,15 +311,20 @@ public class VlcAudioBridge {
                 return;
             }
             MediaPlayer.Equalizer eq = MediaPlayer.Equalizer.create();
+            eq.setPreAmp(Math.max(-20f, Math.min(20f, preampDb)));
             int vlcBands = MediaPlayer.Equalizer.getBandCount(); // 10 bandas
             if (bandsMb != null && bandsMb.length > 0) {
                 for (int i = 0; i < vlcBands; i++) {
-                    float t = vlcBands <= 1 ? 0f : (i / (float) (vlcBands - 1)) * (bandsMb.length - 1);
-                    int i0 = (int) Math.floor(t);
-                    int i1 = Math.min(bandsMb.length - 1, i0 + 1);
-                    float frac = t - i0;
-                    float db = (bandsMb[i0] * (1f - frac) + bandsMb[i1] * frac) / 100f;
-                    // Suma un toque suave de bajos en bandas graves si BassBoost está activo
+                    float db;
+                    if (bandsMb.length == vlcBands) {
+                        db = bandsMb[i] / 100f;
+                    } else {
+                        float t = vlcBands <= 1 ? 0f : (i / (float) (vlcBands - 1)) * (bandsMb.length - 1);
+                        int i0 = (int) Math.floor(t);
+                        int i1 = Math.min(bandsMb.length - 1, i0 + 1);
+                        float frac = t - i0;
+                        db = (bandsMb[i0] * (1f - frac) + bandsMb[i1] * frac) / 100f;
+                    }
                     if (bassBoostStrength > 0 && i <= 1) {
                         db += (bassBoostStrength / 1000f) * (i == 0 ? 5.0f : 3.0f);
                     }

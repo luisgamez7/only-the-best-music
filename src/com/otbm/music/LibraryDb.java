@@ -20,7 +20,7 @@ import java.util.Map;
  */
 public class LibraryDb extends SQLiteOpenHelper {
     private static final String DB_NAME = "otbm_library.db";
-    private static final int DB_VERSION = 4;
+    private static final int DB_VERSION = 5;
 
     private static LibraryDb instance;
 
@@ -109,6 +109,7 @@ public class LibraryDb extends SQLiteOpenHelper {
         createStreamsTable(db);
         createBookmarksTable(db);
         createReplayGainTable(db);
+        createV32Tables(db);
     }
 
     private void createStreamsTable(SQLiteDatabase db) {
@@ -143,11 +144,35 @@ public class LibraryDb extends SQLiteOpenHelper {
                 + ")");
     }
 
+    private void createV32Tables(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS eq_profiles_song ("
+                + "song_id INTEGER PRIMARY KEY,"
+                + "bands TEXT,"
+                + "preamp_db REAL,"
+                + "label TEXT,"
+                + "updated_at INTEGER"
+                + ")");
+        db.execSQL("CREATE TABLE IF NOT EXISTS eq_profiles_genre ("
+                + "genre TEXT PRIMARY KEY,"
+                + "bands TEXT,"
+                + "preamp_db REAL,"
+                + "label TEXT,"
+                + "updated_at INTEGER"
+                + ")");
+        db.execSQL("CREATE TABLE IF NOT EXISTS lyrics_index ("
+                + "song_id INTEGER PRIMARY KEY,"
+                + "lyrics_text TEXT,"
+                + "source TEXT,"
+                + "updated_at INTEGER"
+                + ")");
+    }
+
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
         createStreamsTable(db);
         createBookmarksTable(db);
         createReplayGainTable(db);
+        createV32Tables(db);
     }
 
     /**
@@ -578,6 +603,194 @@ public class LibraryDb extends SQLiteOpenHelper {
             if (c != null) c.close();
         }
         return 0;
+    }
+
+    // ---- Perfiles EQ por canción/género e índice de letras (v3.2 — Bloque 2) ----
+    public static class EqProfileEntry {
+        public final String key; // song_id como String o nombre de género normalizado
+        public final String label;
+        public final short[] bands10;
+        public final float preampDb;
+        public final boolean isSong;
+
+        public EqProfileEntry(String key, String label, short[] bands10, float preampDb, boolean isSong) {
+            this.key = key;
+            this.label = label;
+            this.bands10 = bands10;
+            this.preampDb = preampDb;
+            this.isSong = isSong;
+        }
+    }
+
+    private static String encodeBands(short[] bands) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 10; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(bands != null && i < bands.length ? bands[i] : 0);
+        }
+        return sb.toString();
+    }
+
+    private static short[] decodeBands(String raw) {
+        short[] res = new short[10];
+        if (raw == null || raw.isEmpty()) return res;
+        String[] parts = raw.split(",");
+        for (int i = 0; i < 10 && i < parts.length; i++) {
+            try { res[i] = Short.parseShort(parts[i].trim()); } catch (NumberFormatException ignored) {}
+        }
+        return res;
+    }
+
+    public void saveSongEqProfile(long songId, String label, short[] bands10, float preampDb) {
+        if (songId <= 0) return;
+        try {
+            SQLiteDatabase db = getWritableDatabase();
+            createV32Tables(db);
+            ContentValues cv = new ContentValues();
+            cv.put("song_id", songId);
+            cv.put("bands", encodeBands(bands10));
+            cv.put("preamp_db", preampDb);
+            cv.put("label", label == null ? "" : label);
+            cv.put("updated_at", System.currentTimeMillis());
+            db.insertWithOnConflict("eq_profiles_song", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+        } catch (Exception ignored) {}
+    }
+
+    public EqProfileEntry getSongEqProfile(long songId) {
+        Cursor c = null;
+        try {
+            SQLiteDatabase db = getReadableDatabase();
+            createV32Tables(db);
+            c = db.rawQuery("SELECT label, bands, preamp_db FROM eq_profiles_song WHERE song_id=?",
+                    new String[]{String.valueOf(songId)});
+            if (c.moveToFirst()) {
+                return new EqProfileEntry(String.valueOf(songId), c.getString(0),
+                        decodeBands(c.getString(1)), c.getFloat(2), true);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return null;
+    }
+
+    public void deleteSongEqProfile(long songId) {
+        try {
+            getWritableDatabase().delete("eq_profiles_song", "song_id=?", new String[]{String.valueOf(songId)});
+        } catch (Exception ignored) {}
+    }
+
+    public void saveGenreEqProfile(String genre, short[] bands10, float preampDb) {
+        if (genre == null || genre.trim().isEmpty()) return;
+        String key = genre.trim().toLowerCase(java.util.Locale.ROOT);
+        try {
+            SQLiteDatabase db = getWritableDatabase();
+            createV32Tables(db);
+            ContentValues cv = new ContentValues();
+            cv.put("genre", key);
+            cv.put("bands", encodeBands(bands10));
+            cv.put("preamp_db", preampDb);
+            cv.put("label", genre.trim());
+            cv.put("updated_at", System.currentTimeMillis());
+            db.insertWithOnConflict("eq_profiles_genre", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+        } catch (Exception ignored) {}
+    }
+
+    public EqProfileEntry getGenreEqProfile(String genre) {
+        if (genre == null || genre.trim().isEmpty()) return null;
+        String key = genre.trim().toLowerCase(java.util.Locale.ROOT);
+        Cursor c = null;
+        try {
+            SQLiteDatabase db = getReadableDatabase();
+            createV32Tables(db);
+            c = db.rawQuery("SELECT label, bands, preamp_db FROM eq_profiles_genre WHERE genre=?",
+                    new String[]{key});
+            if (c.moveToFirst()) {
+                return new EqProfileEntry(key, c.getString(0),
+                        decodeBands(c.getString(1)), c.getFloat(2), false);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return null;
+    }
+
+    public void deleteGenreEqProfile(String genre) {
+        if (genre == null) return;
+        String key = genre.trim().toLowerCase(java.util.Locale.ROOT);
+        try {
+            getWritableDatabase().delete("eq_profiles_genre", "genre=?", new String[]{key});
+        } catch (Exception ignored) {}
+    }
+
+    public List<EqProfileEntry> listAllEqProfiles() {
+        List<EqProfileEntry> out = new ArrayList<>();
+        Cursor c = null;
+        try {
+            SQLiteDatabase db = getReadableDatabase();
+            createV32Tables(db);
+            c = db.rawQuery("SELECT song_id, label, bands, preamp_db FROM eq_profiles_song ORDER BY updated_at DESC", null);
+            while (c.moveToNext()) {
+                out.add(new EqProfileEntry(String.valueOf(c.getLong(0)), c.getString(1),
+                        decodeBands(c.getString(2)), c.getFloat(3), true));
+            }
+            c.close();
+            c = db.rawQuery("SELECT genre, label, bands, preamp_db FROM eq_profiles_genre ORDER BY label COLLATE NOCASE ASC", null);
+            while (c.moveToNext()) {
+                out.add(new EqProfileEntry(c.getString(0), c.getString(1),
+                        decodeBands(c.getString(2)), c.getFloat(3), false));
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return out;
+    }
+
+    public void saveLyricsIndex(long songId, String plainText, String source) {
+        if (songId <= 0 || plainText == null || plainText.trim().isEmpty()) return;
+        try {
+            SQLiteDatabase db = getWritableDatabase();
+            createV32Tables(db);
+            ContentValues cv = new ContentValues();
+            cv.put("song_id", songId);
+            cv.put("lyrics_text", plainText);
+            cv.put("source", source == null ? "" : source);
+            cv.put("updated_at", System.currentTimeMillis());
+            db.insertWithOnConflict("lyrics_index", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+        } catch (Exception ignored) {}
+    }
+
+    public int countIndexedLyrics() {
+        Cursor c = null;
+        try {
+            SQLiteDatabase db = getReadableDatabase();
+            createV32Tables(db);
+            c = db.rawQuery("SELECT COUNT(*) FROM lyrics_index", null);
+            if (c.moveToFirst()) return c.getInt(0);
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return 0;
+    }
+
+    public Map<Long, String> loadAllIndexedLyrics() {
+        Map<Long, String> out = new HashMap<>();
+        Cursor c = null;
+        try {
+            SQLiteDatabase db = getReadableDatabase();
+            createV32Tables(db);
+            c = db.rawQuery("SELECT song_id, lyrics_text FROM lyrics_index", null);
+            while (c.moveToNext()) {
+                out.put(c.getLong(0), c.getString(1));
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return out;
     }
 
     public static long getDatabaseSizeBytes(Context ctx) {

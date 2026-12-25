@@ -394,4 +394,85 @@ public class Prefs {
     public void setForceLibVlc(boolean force) {
         sp.edit().putBoolean("force_libvlc", force).apply();
     }
+
+    // ---- Ecualizador de 10 bandas + Preamplificador + Auto por canción/género (v3.2 — Bloque 2) ----
+    public static final int[] EQ_10_FREQS_HZ = {31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000};
+
+    public boolean isEq10BandMode() {
+        return sp.getBoolean("eq_10_band_mode", true);
+    }
+
+    public void setEq10BandMode(boolean enabled) {
+        sp.edit().putBoolean("eq_10_band_mode", enabled).apply();
+    }
+
+    public float getEqPreampDb() {
+        return sp.getFloat("eq_preamp_db", 0f);
+    }
+
+    public void setEqPreampDb(float db) {
+        float clamped = Math.max(-12f, Math.min(12f, db));
+        sp.edit().putFloat("eq_preamp_db", clamped).apply();
+    }
+
+    public short[] loadEq10Bands() {
+        short[] res = new short[10];
+        String raw = sp.getString("eq_10_bands", "");
+        if (raw == null || raw.isEmpty()) {
+            // Inicializa suavemente desde las 5 bandas guardadas si ya existían
+            short[] legacy5 = loadEqBands(5);
+            for (int i = 0; i < 10; i++) {
+                float t = (i / 9f) * 4f;
+                int i0 = (int) Math.floor(t);
+                int i1 = Math.min(4, i0 + 1);
+                float frac = t - i0;
+                res[i] = (short) Math.round(legacy5[i0] * (1f - frac) + legacy5[i1] * frac);
+            }
+            return res;
+        }
+        String[] parts = raw.split(",");
+        for (int i = 0; i < 10 && i < parts.length; i++) {
+            try { res[i] = Short.parseShort(parts[i].trim()); } catch (NumberFormatException ignored) {}
+        }
+        return res;
+    }
+
+    public void saveEq10Bands(short[] bands) {
+        if (bands == null) return;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 10; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(i < bands.length ? bands[i] : 0);
+        }
+        sp.edit().putString("eq_10_bands", sb.toString()).apply();
+    }
+
+    public short[] loadCustomSavedEq10Bands() {
+        String raw = sp.getString("eq_custom_10_bands", "");
+        if (raw == null || raw.isEmpty()) return null;
+        short[] res = new short[10];
+        String[] parts = raw.split(",");
+        for (int i = 0; i < 10 && i < parts.length; i++) {
+            try { res[i] = Short.parseShort(parts[i].trim()); } catch (NumberFormatException ignored) {}
+        }
+        return res;
+    }
+
+    public void saveCustomSavedEq10Bands(short[] bands) {
+        if (bands == null) return;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 10; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(i < bands.length ? bands[i] : 0);
+        }
+        sp.edit().putString("eq_custom_10_bands", sb.toString()).apply();
+    }
+
+    public boolean isAutoEqSongGenreEnabled() {
+        return sp.getBoolean("auto_eq_song_genre", true);
+    }
+
+    public void setAutoEqSongGenreEnabled(boolean enabled) {
+        sp.edit().putBoolean("auto_eq_song_genre", enabled).apply();
+    }
 }
