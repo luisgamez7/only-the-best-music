@@ -1,5 +1,6 @@
 # Archivos temporales de compilación
 build/
+libs_cache/
 *.apk
 
 # Llave privada de firma (NUNCA subir a GitHub)

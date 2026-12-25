@@ -20,7 +20,7 @@ import java.util.Map;
  */
 public class LibraryDb extends SQLiteOpenHelper {
     private static final String DB_NAME = "otbm_library.db";
-    private static final int DB_VERSION = 3;
+    private static final int DB_VERSION = 4;
 
     private static LibraryDb instance;
 
@@ -108,6 +108,7 @@ public class LibraryDb extends SQLiteOpenHelper {
 
         createStreamsTable(db);
         createBookmarksTable(db);
+        createReplayGainTable(db);
     }
 
     private void createStreamsTable(SQLiteDatabase db) {
@@ -131,10 +132,22 @@ public class LibraryDb extends SQLiteOpenHelper {
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_bookmarks_song ON bookmarks(song_id)");
     }
 
+    private void createReplayGainTable(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS replay_gain ("
+                + "song_id INTEGER PRIMARY KEY,"
+                + "track_gain_db REAL,"
+                + "album_gain_db REAL,"
+                + "peak REAL,"
+                + "source TEXT,"
+                + "updated_at INTEGER"
+                + ")");
+    }
+
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
         createStreamsTable(db);
         createBookmarksTable(db);
+        createReplayGainTable(db);
     }
 
     /**
@@ -517,6 +530,54 @@ public class LibraryDb extends SQLiteOpenHelper {
         try {
             getWritableDatabase().delete("bookmarks", "id=?", new String[]{String.valueOf(id)});
         } catch (Exception ignored) {}
+    }
+
+    // ---- ReplayGain (v3.1 — Bloque 1) ----
+    public ReplayGainHelper.GainInfo getReplayGain(long songId) {
+        Cursor c = null;
+        try {
+            SQLiteDatabase db = getReadableDatabase();
+            createReplayGainTable(db);
+            c = db.rawQuery("SELECT track_gain_db, album_gain_db, peak, source FROM replay_gain WHERE song_id=?",
+                    new String[]{String.valueOf(songId)});
+            if (c.moveToFirst()) {
+                return new ReplayGainHelper.GainInfo(c.getFloat(0), c.getFloat(1), c.getFloat(2), c.getString(3));
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return null;
+    }
+
+    public void saveReplayGain(long songId, ReplayGainHelper.GainInfo info) {
+        if (songId <= 0 || info == null) return;
+        try {
+            SQLiteDatabase db = getWritableDatabase();
+            createReplayGainTable(db);
+            ContentValues cv = new ContentValues();
+            cv.put("song_id", songId);
+            cv.put("track_gain_db", info.trackGainDb);
+            cv.put("album_gain_db", info.albumGainDb);
+            cv.put("peak", info.peak);
+            cv.put("source", info.source);
+            cv.put("updated_at", System.currentTimeMillis());
+            db.insertWithOnConflict("replay_gain", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+        } catch (Exception ignored) {}
+    }
+
+    public int countReplayGainEntries() {
+        Cursor c = null;
+        try {
+            SQLiteDatabase db = getReadableDatabase();
+            createReplayGainTable(db);
+            c = db.rawQuery("SELECT COUNT(*) FROM replay_gain", null);
+            if (c.moveToFirst()) return c.getInt(0);
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return 0;
     }
 
     public static long getDatabaseSizeBytes(Context ctx) {

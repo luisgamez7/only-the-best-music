@@ -150,7 +150,7 @@ public class Prefs {
     }
 
     public void setCrossfadeSeconds(int sec) {
-        sp.edit().putInt(KEY_CROSSFADE_SEC, Math.max(0, Math.min(10, sec))).apply();
+        sp.edit().putInt(KEY_CROSSFADE_SEC, Math.max(0, Math.min(12, sec))).apply();
     }
 
     public boolean isEqEnabled() {
@@ -364,5 +364,34 @@ public class Prefs {
         setCompressorEnabled(sp.getBoolean("prof_" + key + "_comp", false));
         setEqPreset(-1);
         setNamedEqPreset("");
+    }
+
+    // ---- ReplayGain y motor LibVLC (v3.1 — Bloque 1) ----
+    public static final int RG_OFF = 0;
+    public static final int RG_TRACK = 1;
+    public static final int RG_ALBUM = 2;
+
+    public int getReplayGainMode() {
+        return sp.getInt("rg_mode", RG_OFF);
+    }
+
+    public void setReplayGainMode(int mode) {
+        sp.edit().putInt("rg_mode", Math.max(0, Math.min(2, mode))).apply();
+    }
+
+    public int getReplayGainPreampDb() {
+        return sp.getInt("rg_preamp_db", 0);
+    }
+
+    public void setReplayGainPreampDb(int db) {
+        sp.edit().putInt("rg_preamp_db", Math.max(-6, Math.min(6, db))).apply();
+    }
+
+    public boolean isForceLibVlc() {
+        return sp.getBoolean("force_libvlc", false);
+    }
+
+    public void setForceLibVlc(boolean force) {
+        sp.edit().putBoolean("force_libvlc", force).apply();
     }
 }

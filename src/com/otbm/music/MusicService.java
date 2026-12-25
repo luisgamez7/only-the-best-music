@@ -97,6 +97,13 @@ public class MusicService extends Service implements
     private boolean isCrossfading = false;
     private long crossfadeStartMs = 0;
 
+    // Motor universal LibVLC (v3.1 — Bloque 1: WMA, APE, WV, AIFF, fallback universal)
+    private VlcAudioBridge vlcBridge;
+    private boolean useVlcForCurrent = false;
+    private boolean vlcFallbackAttempted = false;
+    private float activeReplayGainDb = 0f;
+    private boolean vlcCrossfadeTriggered = false;
+
     private List<Song> queue = new ArrayList<>();
     private int currentIndex = -1;
     private int pendingSeekMs = 0;
@@ -198,6 +205,47 @@ public class MusicService extends Service implements
             @Override public void onSeekTo(long pos) { seekTo((int) pos); }
         });
         mediaSession.setActive(true);
+
+        vlcBridge = new VlcAudioBridge(this, new VlcAudioBridge.Listener() {
+            @Override
+            public void onVlcPlaying() {
+                if (!useVlcForCurrent) return;
+                isPrepared = true;
+                isPlayingNow = true;
+                syncVlcEq();
+                applyEffectiveVolume(1.0f);
+                Song cur = getCurrentSong();
+                if (cur != null && cur.id > 0) db.recordPlayHistory(cur.id);
+                ensureForeground();
+                notifyListeners();
+            }
+
+            @Override
+            public void onVlcPaused() {
+                if (!useVlcForCurrent) return;
+                isPlayingNow = false;
+                notifyListeners();
+            }
+
+            @Override
+            public void onVlcEndReached() {
+                if (!useVlcForCurrent) return;
+                if (vlcCrossfadeTriggered) {
+                    vlcCrossfadeTriggered = false;
+                    return;
+                }
+                handleTrackEndedCommon();
+            }
+
+            @Override
+            public void onVlcError(String message) {
+                if (!useVlcForCurrent) return;
+                isPrepared = false;
+                isPlayingNow = false;
+                emitMessage(message != null ? message : "No se pudo reproducir este archivo.");
+                notifyListeners();
+            }
+        });
 
         initPlayer();
         checkAudioOutputProfile(false);
@@ -425,7 +473,11 @@ public class MusicService extends Service implements
     public void setPlaybackSpeed(float speed) {
         float clamped = Math.max(0.25f, Math.min(4.0f, speed));
         prefs.setPlaybackSpeed(clamped);
-        applyPlaybackSpeed(player, isPlaying());
+        if (useVlcForCurrent && vlcBridge != null) {
+            vlcBridge.setSpeed(clamped);
+        } else {
+            applyPlaybackSpeed(player, isPlaying());
+        }
         notifyListeners();
     }
 
@@ -453,13 +505,13 @@ public class MusicService extends Service implements
         }
     }
 
-    // ---- Crossfade / Gapless ----
+    // ---- Crossfade / Gapless (0–12 s) ----
     public int getCrossfadeSeconds() {
         return prefs.getCrossfadeSeconds();
     }
 
     public void setCrossfadeSeconds(int sec) {
-        prefs.setCrossfadeSeconds(Math.max(0, Math.min(10, sec)));
+        prefs.setCrossfadeSeconds(Math.max(0, Math.min(12, sec)));
         releaseNextPlayer();
         prepareNextTrackIfNeeded();
     }
@@ -486,9 +538,9 @@ public class MusicService extends Service implements
     }
 
     private void prepareNextTrackIfNeeded() {
-        if (!isPrepared || sleepAtEndOfTrack || queue.isEmpty()) return;
+        if (useVlcForCurrent || !isPrepared || sleepAtEndOfTrack || queue.isEmpty()) return;
+        if (prefs.isForceLibVlc()) return;
         if (prefs.isShuffle() || prefs.getRepeatMode() == Prefs.REPEAT_ONE) {
-            // En aleatorio o repetir-1 se decide al terminar/saltar
             return;
         }
         int nextIdx = computeNextIndex(true);
@@ -537,13 +589,28 @@ public class MusicService extends Service implements
     }
 
     private void handleTransitionTick() {
-        if (!isPlaying() || player == null || !isPrepared) return;
+        if (!isPlaying() || sleepAtEndOfTrack) return;
         int cfSec = prefs.getCrossfadeSeconds();
-        if (cfSec <= 0 || !nextPlayerReady || nextPlayer == null || sleepAtEndOfTrack) return;
+        if (cfSec <= 0) return;
 
         int dur = getDuration();
         int pos = getCurrentPosition();
         int cfMs = cfSec * 1000;
+
+        // Transición suave cuando la pista actual usa LibVLC
+        if (useVlcForCurrent && vlcBridge != null) {
+            if (dur > cfMs + 2000 && pos >= dur - cfMs) {
+                float rem = Math.max(0f, (dur - pos) / (float) cfMs);
+                applyEffectiveVolume(Math.max(0.05f, rem));
+                if (pos >= dur - 250 && !vlcCrossfadeTriggered) {
+                    vlcCrossfadeTriggered = true;
+                    handleTrackEndedCommon();
+                }
+            }
+            return;
+        }
+
+        if (player == null || !isPrepared || !nextPlayerReady || nextPlayer == null) return;
 
         if (!isCrossfading && dur > cfMs + 2000 && pos >= dur - cfMs) {
             isCrossfading = true;
@@ -569,8 +636,9 @@ public class MusicService extends Service implements
                 nextPreparedIndex = -1;
                 nextPlayerReady = false;
                 isCrossfading = false;
+                loopStartMs = -1;
+                loopEndMs = -1;
 
-                player.setVolume(1f, 1f);
                 player.setOnPreparedListener(this);
                 player.setOnCompletionListener(this);
                 player.setOnErrorListener(this);
@@ -582,6 +650,8 @@ public class MusicService extends Service implements
                     db.recordPlayHistory(cur.id);
                     prefs.setLastSongId(cur.id);
                 }
+                activeReplayGainDb = computeGainDbForSong(cur);
+                applyEffectiveVolume(1f);
                 isPlayingNow = true;
                 isPrepared = true;
                 saveQueueState();
@@ -591,7 +661,7 @@ public class MusicService extends Service implements
                 float volOut = Math.max(0f, 1f - progress);
                 float volIn = Math.min(1f, progress);
                 try {
-                    player.setVolume(volOut, volOut);
+                    applyEffectiveVolume(volOut);
                     nextPlayer.setVolume(volIn, volIn);
                 } catch (Exception ignored) {}
             }
@@ -639,14 +709,12 @@ public class MusicService extends Service implements
         if (rem <= 0) {
             sleepDeadlineMs = 0;
             sleepAtEndOfTrack = false;
-            if (player != null) {
-                try { player.setVolume(1f, 1f); } catch (Exception ignored) {}
-            }
+            applyEffectiveVolume(1f);
             pause();
             emitMessage("Temporizador terminado: música en pausa");
-        } else if (rem <= 5000 && player != null && isPlaying()) {
+        } else if (rem <= 5000 && isPlaying()) {
             float fade = Math.max(0.05f, rem / 5000f);
-            try { player.setVolume(fade, fade); } catch (Exception ignored) {}
+            applyEffectiveVolume(fade);
         }
     }
 
@@ -801,9 +869,11 @@ public class MusicService extends Service implements
 
     private void persistCurrentPosition() {
         Song cur = getCurrentSong();
-        if (cur == null || cur.id <= 0 || !isPrepared || player == null) return;
+        if (cur == null || cur.id <= 0 || !isPrepared) return;
         try {
-            int pos = player.getCurrentPosition();
+            int pos = useVlcForCurrent && vlcBridge != null
+                    ? vlcBridge.getCurrentPosition()
+                    : (player != null ? player.getCurrentPosition() : 0);
             cur.lastPosMs = pos;
             db.updateSongPosition(cur.id, pos);
         } catch (Exception ignored) {}
@@ -817,8 +887,20 @@ public class MusicService extends Service implements
         releaseNextPlayer();
         loopStartMs = -1;
         loopEndMs = -1;
+        vlcCrossfadeTriggered = false;
+        vlcFallbackAttempted = false;
         pendingSeekMs = Math.max(0, startPosMs);
         autoStartOnPrepared = autoStart;
+        activeReplayGainDb = computeGainDbForSong(song);
+
+        boolean shouldUseVlc = prefs.isForceLibVlc() || !song.isNativeAndroidCodec();
+        if (shouldUseVlc && tryStartWithLibVlc(song, startPosMs, autoStart)) {
+            return;
+        }
+
+        // Ruta nativa Android MediaPlayer
+        useVlcForCurrent = false;
+        if (vlcBridge != null) vlcBridge.stop();
 
         try {
             if (player == null) {
@@ -826,7 +908,6 @@ public class MusicService extends Service implements
             } else {
                 player.reset();
             }
-            player.setVolume(1f, 1f);
             isPrepared = false;
             isPlayingNow = false;
             boolean isRemote = song.path != null && (song.path.startsWith("http://") || song.path.startsWith("https://"));
@@ -843,18 +924,53 @@ public class MusicService extends Service implements
             if (autoStart) ensureForeground();
             notifyListeners();
         } catch (Exception e) {
+            // Reintento automático con LibVLC si el motor nativo no soporta el formato
+            if (!vlcFallbackAttempted) {
+                vlcFallbackAttempted = true;
+                if (tryStartWithLibVlc(song, startPosMs, autoStart)) {
+                    return;
+                }
+            }
             isPrepared = false;
             isPlayingNow = false;
             AppLog.log(getApplicationContext(), "Audio", "No se pudo abrir «" + song.title + "»: " + e.getMessage());
             if (song.path != null && (song.path.startsWith("http://") || song.path.startsWith("https://"))) {
                 emitMessage("No se pudo conectar al stream. Revisa tu conexión o la URL.");
-            } else if (!song.isNativeAndroidCodec()) {
-                emitMessage("Android no incluye códec nativo para ." + song.extension.toUpperCase()
-                        + ". Necesitará LibVLC en un próximo bloque.");
             } else {
                 emitMessage("No se pudo abrir «" + song.title + "».");
             }
             notifyListeners();
+        }
+    }
+
+    private boolean tryStartWithLibVlc(Song song, int startPosMs, boolean autoStart) {
+        if (vlcBridge == null || !VlcAudioBridge.isAvailable(this)) return false;
+        try {
+            if (player != null) {
+                try { player.reset(); } catch (Exception ignored) {}
+            }
+            useVlcForCurrent = true;
+            isPrepared = false;
+            isPlayingNow = false;
+            int volPct = computeVlcVolumePct(1.0f);
+            boolean ok = vlcBridge.playSong(song, startPosMs, autoStart, volPct,
+                    prefs.getPlaybackSpeed(), prefs.getAudioDelayMs());
+            if (!ok) {
+                useVlcForCurrent = false;
+                return false;
+            }
+            isPrepared = true;
+            isPlayingNow = autoStart;
+            if (song.id > 0) prefs.setLastSongId(song.id);
+            syncVlcEq();
+            preloadNearbyArtwork();
+            if (autoStart) ensureForeground();
+            notifyListeners();
+            return true;
+        } catch (Throwable t) {
+            useVlcForCurrent = false;
+            AppLog.log(this, "LibVLC", "Fallo al reproducir con LibVLC: " + t.getMessage());
+            return false;
         }
     }
 
@@ -871,9 +987,11 @@ public class MusicService extends Service implements
 
     @Override
     public void onPrepared(MediaPlayer mp) {
+        if (useVlcForCurrent) return;
         isPrepared = true;
         selectedAudioTrackIdx = -1;
         applySavedEq();
+        applyEffectiveVolume(1.0f);
         if (pendingSeekMs > 0 && pendingSeekMs < mp.getDuration() - 1000) {
             try { mp.seekTo(pendingSeekMs); } catch (Exception ignored) {}
         }
@@ -893,13 +1011,38 @@ public class MusicService extends Service implements
         notifyListeners();
     }
 
-    @Override
-    public void onCompletion(MediaPlayer mp) {
+    private void handleTrackEndedCommon() {
         Song cur = getCurrentSong();
         if (cur != null && cur.id > 0) {
             cur.lastPosMs = 0;
             db.updateSongPosition(cur.id, 0);
         }
+        loopStartMs = -1;
+        loopEndMs = -1;
+
+        if (sleepAtEndOfTrack) {
+            sleepAtEndOfTrack = false;
+            sleepDeadlineMs = 0;
+            isPlayingNow = false;
+            notifyListeners();
+            emitMessage("Terminó la canción: música en pausa (temporizador)");
+            return;
+        }
+
+        isPlayingNow = false;
+        playNext(true);
+    }
+
+    @Override
+    public void onCompletion(MediaPlayer mp) {
+        if (useVlcForCurrent) return;
+        Song cur = getCurrentSong();
+        if (cur != null && cur.id > 0) {
+            cur.lastPosMs = 0;
+            db.updateSongPosition(cur.id, 0);
+        }
+        loopStartMs = -1;
+        loopEndMs = -1;
 
         if (sleepAtEndOfTrack) {
             sleepAtEndOfTrack = false;
@@ -929,6 +1072,8 @@ public class MusicService extends Service implements
                 db.recordPlayHistory(nextCur.id);
                 prefs.setLastSongId(nextCur.id);
             }
+            activeReplayGainDb = computeGainDbForSong(nextCur);
+            applyEffectiveVolume(1f);
             isPlayingNow = true;
             isPrepared = true;
             saveQueueState();
@@ -943,18 +1088,21 @@ public class MusicService extends Service implements
 
     @Override
     public boolean onError(MediaPlayer mp, int what, int extra) {
+        if (useVlcForCurrent) return true;
         Song cur = getCurrentSong();
-        isPrepared = false;
-        isPlayingNow = false;
         AppLog.log(getApplicationContext(), "MediaPlayer",
                 "Error what=" + what + " extra=" + extra + (cur != null ? " archivo=«" + cur.title + "» (." + cur.extension + ")" : ""));
-        initPlayer();
-        if (cur != null && !cur.isNativeAndroidCodec()) {
-            emitMessage("El formato ." + cur.extension.toUpperCase()
-                    + " no lo reproduce Android de fábrica (se habilitará con LibVLC más adelante).");
-        } else {
-            emitMessage("Error al reproducir este archivo de audio.");
+        if (cur != null && !vlcFallbackAttempted) {
+            vlcFallbackAttempted = true;
+            if (tryStartWithLibVlc(cur, pendingSeekMs, true)) {
+                emitMessage("Abierto con LibVLC (." + cur.extension.toUpperCase() + ")");
+                return true;
+            }
         }
+        isPrepared = false;
+        isPlayingNow = false;
+        initPlayer();
+        emitMessage("Error al reproducir este archivo de audio.");
         notifyListeners();
         return true;
     }
@@ -962,6 +1110,8 @@ public class MusicService extends Service implements
     public void togglePlayPause() {
         if (isPlaying()) {
             pause();
+        } else if (useVlcForCurrent && vlcBridge != null && isPrepared) {
+            resume();
         } else if (isPrepared && player != null && currentIndex >= 0) {
             resume();
         } else if (!queue.isEmpty()) {
@@ -972,7 +1122,9 @@ public class MusicService extends Service implements
 
     public void pause() {
         persistCurrentPosition();
-        if (player != null && isPrepared && player.isPlaying()) {
+        if (useVlcForCurrent && vlcBridge != null) {
+            vlcBridge.pause();
+        } else if (player != null && isPrepared && player.isPlaying()) {
             player.pause();
         }
         if (isCrossfading && nextPlayer != null) {
@@ -984,9 +1136,16 @@ public class MusicService extends Service implements
     }
 
     public void resume() {
-        if (player != null && isPrepared) {
+        if (useVlcForCurrent && vlcBridge != null && isPrepared) {
             if (!requestAudioFocus()) return;
-            player.setVolume(1f, 1f);
+            applyEffectiveVolume(1f);
+            vlcBridge.resume();
+            isPlayingNow = true;
+            ensureForeground();
+            notifyListeners();
+        } else if (player != null && isPrepared) {
+            if (!requestAudioFocus()) return;
+            applyEffectiveVolume(1f);
             player.start();
             applyPlaybackSpeed(player, true);
             isPlayingNow = true;
@@ -1043,9 +1202,18 @@ public class MusicService extends Service implements
     }
 
     public void seekTo(int msec) {
-        if (player != null && isPrepared) {
+        int dur = Math.max(1, getDuration());
+        int clamped = Math.max(0, Math.min(msec, dur));
+        if (useVlcForCurrent && vlcBridge != null && isPrepared) {
+            vlcBridge.seekTo(clamped);
+            Song cur = getCurrentSong();
+            if (cur != null && cur.id > 0) {
+                cur.lastPosMs = clamped;
+                db.updateSongPosition(cur.id, clamped);
+            }
+            updateMediaMetadataAndState();
+        } else if (player != null && isPrepared) {
             try {
-                int clamped = Math.max(0, Math.min(msec, player.getDuration()));
                 player.seekTo(clamped);
                 Song cur = getCurrentSong();
                 if (cur != null && cur.id > 0) {
@@ -1069,6 +1237,9 @@ public class MusicService extends Service implements
     }
 
     public boolean isPlaying() {
+        if (useVlcForCurrent && vlcBridge != null) {
+            return vlcBridge.isPlaying();
+        }
         try {
             return player != null && isPrepared && player.isPlaying();
         } catch (Exception e) {
@@ -1077,6 +1248,9 @@ public class MusicService extends Service implements
     }
 
     public int getCurrentPosition() {
+        if (useVlcForCurrent && vlcBridge != null) {
+            return isPrepared ? vlcBridge.getCurrentPosition() : pendingSeekMs;
+        }
         try {
             return (player != null && isPrepared) ? player.getCurrentPosition() : pendingSeekMs;
         } catch (Exception e) {
@@ -1085,9 +1259,14 @@ public class MusicService extends Service implements
     }
 
     public int getDuration() {
-        try {
-            if (player != null && isPrepared) return player.getDuration();
-        } catch (Exception ignored) {}
+        if (useVlcForCurrent && vlcBridge != null) {
+            int d = vlcBridge.getDuration();
+            if (d > 0) return d;
+        } else {
+            try {
+                if (player != null && isPrepared) return player.getDuration();
+            } catch (Exception ignored) {}
+        }
         Song s = getCurrentSong();
         return s != null ? (int) s.durationMs : 0;
     }
@@ -1152,6 +1331,8 @@ public class MusicService extends Service implements
                 dynamicsProcessing.setEnabled(on && prefs.isCompressorEnabled());
             } catch (Exception ignored) {}
         }
+        syncVlcEq();
+        applyEffectiveVolume(1f);
     }
 
     public void setEqEnabled(boolean enabled) {
@@ -1160,38 +1341,43 @@ public class MusicService extends Service implements
         try { if (bassBoost != null) bassBoost.setEnabled(enabled); } catch (Exception ignored) {}
         try { if (virtualizer != null) virtualizer.setEnabled(enabled && prefs.getVirtualizer() > 0); } catch (Exception ignored) {}
         try { if (presetReverb != null) presetReverb.setEnabled(enabled && prefs.getReverbPreset() > 0); } catch (Exception ignored) {}
-        try { if (loudnessEnhancer != null) loudnessEnhancer.setEnabled(enabled && prefs.getLoudnessGainMb() > 0); } catch (Exception ignored) {}
         if (dynamicsProcessing != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             try { dynamicsProcessing.setEnabled(enabled && prefs.isCompressorEnabled()); } catch (Exception ignored) {}
         }
+        syncVlcEq();
+        applyEffectiveVolume(1f);
     }
 
     public void setBandLevel(short band, short levelMb) {
-        if (equalizer == null) return;
-        try {
-            short[] range = equalizer.getBandLevelRange();
-            short clamped = (short) Math.max(range[0], Math.min(range[1], levelMb));
-            equalizer.setBandLevel(band, clamped);
-            short num = equalizer.getNumberOfBands();
-            short[] all = new short[num];
-            for (short i = 0; i < num; i++) all[i] = equalizer.getBandLevel(i);
-            prefs.setEqPreset(-1);
-            prefs.setNamedEqPreset("");
-            prefs.saveEqBands(all);
-        } catch (Exception ignored) {}
+        if (equalizer != null) {
+            try {
+                short[] range = equalizer.getBandLevelRange();
+                short clamped = (short) Math.max(range[0], Math.min(range[1], levelMb));
+                equalizer.setBandLevel(band, clamped);
+                short num = equalizer.getNumberOfBands();
+                short[] all = new short[num];
+                for (short i = 0; i < num; i++) all[i] = equalizer.getBandLevel(i);
+                prefs.setEqPreset(-1);
+                prefs.setNamedEqPreset("");
+                prefs.saveEqBands(all);
+            } catch (Exception ignored) {}
+        }
+        syncVlcEq();
     }
 
     public void applyPreset(short presetIdx) {
-        if (equalizer == null) return;
-        try {
-            equalizer.usePreset(presetIdx);
-            short num = equalizer.getNumberOfBands();
-            short[] all = new short[num];
-            for (short i = 0; i < num; i++) all[i] = equalizer.getBandLevel(i);
-            prefs.setEqPreset(presetIdx);
-            prefs.setNamedEqPreset("");
-            prefs.saveEqBands(all);
-        } catch (Exception ignored) {}
+        if (equalizer != null) {
+            try {
+                equalizer.usePreset(presetIdx);
+                short num = equalizer.getNumberOfBands();
+                short[] all = new short[num];
+                for (short i = 0; i < num; i++) all[i] = equalizer.getBandLevel(i);
+                prefs.setEqPreset(presetIdx);
+                prefs.setNamedEqPreset("");
+                prefs.saveEqBands(all);
+            } catch (Exception ignored) {}
+        }
+        syncVlcEq();
     }
 
     public void applyNamedPreset(String name, short[] fiveBandCurveMb) {
@@ -1199,6 +1385,7 @@ public class MusicService extends Service implements
         prefs.setNamedEqPreset(name);
         if (equalizer == null) {
             prefs.saveEqBands(fiveBandCurveMb);
+            syncVlcEq();
             return;
         }
         try {
@@ -1217,6 +1404,7 @@ public class MusicService extends Service implements
             }
             prefs.saveEqBands(all);
         } catch (Exception ignored) {}
+        syncVlcEq();
     }
 
     public void saveCurrentAsCustomPreset() {
@@ -1255,6 +1443,7 @@ public class MusicService extends Service implements
         setReverbPreset((short) 0);
         setLoudnessGainMb(0);
         setCompressorEnabled(false);
+        syncVlcEq();
     }
 
     public void setBassBoostStrength(int strength) {
@@ -1267,6 +1456,7 @@ public class MusicService extends Service implements
                 }
             } catch (Exception ignored) {}
         }
+        syncVlcEq();
     }
 
     public boolean isBassBoostSupported() {
@@ -1324,12 +1514,7 @@ public class MusicService extends Service implements
     public void setLoudnessGainMb(int gainMb) {
         int clamped = Math.max(0, Math.min(1500, gainMb));
         prefs.setLoudnessGainMb(clamped);
-        if (loudnessEnhancer != null) {
-            try {
-                loudnessEnhancer.setTargetGain(clamped);
-                loudnessEnhancer.setEnabled(prefs.isEqEnabled() && clamped > 0);
-            } catch (Exception ignored) {}
-        }
+        applyEffectiveVolume(1f);
     }
 
     public boolean isLoudnessSupported() {
@@ -1359,6 +1544,9 @@ public class MusicService extends Service implements
     }
 
     public List<TrackItem> getAudioTracks() {
+        if (useVlcForCurrent && vlcBridge != null) {
+            return vlcBridge.getAudioTracks();
+        }
         List<TrackItem> res = new ArrayList<>();
         if (player == null || !isPrepared) return res;
         try {
@@ -1385,6 +1573,10 @@ public class MusicService extends Service implements
     }
 
     public boolean selectAudioTrack(int trackIndex) {
+        if (useVlcForCurrent && vlcBridge != null) {
+            selectedAudioTrackIdx = trackIndex;
+            return vlcBridge.selectAudioTrack(trackIndex);
+        }
         if (player == null || !isPrepared) return false;
         try {
             player.selectTrack(trackIndex);
@@ -1537,6 +1729,11 @@ public class MusicService extends Service implements
 
     public String getAudioFxDiagnostics() {
         StringBuilder sb = new StringBuilder();
+        sb.append("• Motor activo: ").append(getActiveEngineLabel()).append('\n');
+        sb.append("• Motor universal LibVLC: ").append(VlcAudioBridge.getVersionInfo(this)).append('\n');
+        sb.append("• ReplayGain: ").append(prefs.getReplayGainMode() == Prefs.RG_OFF ? "Apagado"
+                : (prefs.getReplayGainMode() == Prefs.RG_TRACK ? "Por pista" : "Por álbum"))
+                .append(" (").append(db.countReplayGainEntries()).append(" canciones con datos)").append('\n');
         sb.append("• Ecualizador gráfico: ").append(equalizer != null ? "Sí ✓ (" + equalizer.getNumberOfBands() + " bandas)" : "No / sin pista activa").append('\n');
         sb.append("• Refuerzo de graves (Bass Boost): ").append(isBassBoostSupported() ? "Sí ✓" : "No soportado").append('\n');
         sb.append("• Virtualizador 3D: ").append(isVirtualizerSupported() ? "Sí ✓" : "No soportado").append('\n');
@@ -1544,6 +1741,82 @@ public class MusicService extends Service implements
         sb.append("• Normalizador (LoudnessEnhancer): ").append(isLoudnessSupported() ? "Sí ✓" : "No soportado").append('\n');
         sb.append("• Compresor dinámico: ").append(isCompressorSupported() ? "Sí ✓ (Android 9+)" : "No disponible");
         return sb.toString();
+    }
+
+    // ---- ReplayGain y motor activo (v3.1 — Bloque 1) ----
+    public boolean isUsingVlcEngine() {
+        return useVlcForCurrent;
+    }
+
+    public String getActiveEngineLabel() {
+        return useVlcForCurrent ? "LibVLC (universal)" : "Android nativo";
+    }
+
+    public float getActiveReplayGainDb() {
+        return activeReplayGainDb;
+    }
+
+    public void refreshReplayGainAndVolume() {
+        Song cur = getCurrentSong();
+        activeReplayGainDb = computeGainDbForSong(cur);
+        applyEffectiveVolume(1f);
+        notifyListeners();
+    }
+
+    private float computeGainDbForSong(Song song) {
+        int mode = prefs.getReplayGainMode();
+        if (mode == Prefs.RG_OFF || song == null || song.id <= 0) return 0f;
+        ReplayGainHelper.GainInfo gi = db.getReplayGain(song.id);
+        if (gi == null) {
+            gi = ReplayGainHelper.readTags(this, song);
+            if (gi != null) db.saveReplayGain(song.id, gi);
+        }
+        float raw = gi != null ? (mode == Prefs.RG_ALBUM ? gi.albumGainDb : gi.trackGainDb) : 0f;
+        return ReplayGainHelper.clampDb(raw + prefs.getReplayGainPreampDb());
+    }
+
+    private int computeVlcVolumePct(float fadeFactor) {
+        float linear = (float) Math.pow(10.0, activeReplayGainDb / 20.0);
+        int pct = Math.round(100f * linear * Math.max(0f, Math.min(1f, fadeFactor)));
+        return Math.max(0, Math.min(150, pct));
+    }
+
+    private void applyEffectiveVolume(float fadeFactor) {
+        float f = Math.max(0f, Math.min(1f, fadeFactor));
+        if (useVlcForCurrent && vlcBridge != null) {
+            vlcBridge.setVolumePct(computeVlcVolumePct(f));
+            return;
+        }
+        float rgDb = prefs.getReplayGainMode() == Prefs.RG_OFF ? 0f : activeReplayGainDb;
+        float atten = 1.0f;
+        int boostMb = 0;
+        if (rgDb < 0f) {
+            atten = (float) Math.pow(10.0, rgDb / 20.0);
+        } else if (rgDb > 0f) {
+            boostMb = Math.round(rgDb * 100f);
+        }
+        float finalVol = Math.max(0f, Math.min(1f, atten * f));
+        if (player != null) {
+            try { player.setVolume(finalVol, finalVol); } catch (Exception ignored) {}
+        }
+        if (loudnessEnhancer != null) {
+            try {
+                int userGain = prefs.isEqEnabled() ? prefs.getLoudnessGainMb() : 0;
+                int totalGainMb = Math.max(0, Math.min(1500, userGain + boostMb));
+                loudnessEnhancer.setTargetGain(totalGainMb);
+                loudnessEnhancer.setEnabled(totalGainMb > 0);
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private void syncVlcEq() {
+        if (vlcBridge == null || !useVlcForCurrent) return;
+        short num = 5;
+        if (equalizer != null) {
+            try { num = equalizer.getNumberOfBands(); } catch (Exception ignored) {}
+        }
+        short[] bands = prefs.loadEqBands(num);
+        vlcBridge.applyEqBandsMb(prefs.isEqEnabled(), bands, prefs.getBassBoost());
     }
 
     // ---- Bucle A–B (v3.0) ----
@@ -1563,7 +1836,7 @@ public class MusicService extends Service implements
 
     /** Cicla: desactivado -> fija A -> fija B -> desactiva. */
     public String toggleLoopAB() {
-        if (!isPrepared || player == null) return "Reproduce una canción primero";
+        if (!isPrepared || (player == null && !useVlcForCurrent)) return "Reproduce una canción primero";
         int pos = Math.max(0, getCurrentPosition());
         if (loopStartMs < 0) {
             loopStartMs = pos;
@@ -1672,6 +1945,10 @@ public class MusicService extends Service implements
         if (outputReceiverRegistered) {
             try { unregisterReceiver(outputChangeReceiver); } catch (Exception ignored) {}
             outputReceiverRegistered = false;
+        }
+        if (vlcBridge != null) {
+            vlcBridge.release();
+            vlcBridge = null;
         }
         releaseNextPlayer();
         releasePlayerAndFx();

@@ -1961,6 +1961,174 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         profCard.addView(saveProfBtn, spbLp);
         page.addView(profCard, pcLp);
 
+        // v3.1 (Bloque 1) — ReplayGain: igualar volumen entre canciones
+        LinearLayout rgCard = new LinearLayout(this);
+        rgCard.setOrientation(LinearLayout.VERTICAL);
+        rgCard.setBackground(roundRect(cSurfaceAlt, 16, cBorder, Math.max(1, dp(0.75f))));
+        rgCard.setPadding(dp(14), dp(12), dp(14), dp(12));
+        LinearLayout.LayoutParams rgLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rgLp.topMargin = dp(8);
+        rgLp.bottomMargin = dp(4);
+
+        TextView rgTitle = new TextView(this);
+        rgTitle.setText("📊 ReplayGain — Igualar volumen");
+        rgTitle.setTextSize(14);
+        rgTitle.setTypeface(null, Typeface.BOLD);
+        rgTitle.setTextColor(cText);
+        rgCard.addView(rgTitle);
+
+        int rgMode = prefs.getReplayGainMode();
+        int rgCount = LibraryDb.get(this).countReplayGainEntries();
+        TextView rgSub = new TextView(this);
+        rgSub.setText("Usa etiquetas del archivo o análisis RMS · " + rgCount + " canciones listas"
+                + (rgMode != Prefs.RG_OFF && prefs.getReplayGainPreampDb() != 0
+                ? " · Preamplif. " + (prefs.getReplayGainPreampDb() > 0 ? "+" : "") + prefs.getReplayGainPreampDb() + " dB" : ""));
+        rgSub.setTextSize(12);
+        rgSub.setTextColor(rgMode != Prefs.RG_OFF ? cGreen : cTextMuted);
+        rgSub.setPadding(0, dp(2), 0, dp(8));
+        rgCard.addView(rgSub);
+
+        LinearLayout rgRow = new LinearLayout(this);
+        rgRow.setOrientation(LinearLayout.HORIZONTAL);
+        String[] rgLabels = {"Apagado", "Por pista", "Por álbum"};
+        for (int i = 0; i < 3; i++) {
+            final int m = i;
+            boolean sel = rgMode == m;
+            TextView btn = new TextView(this);
+            btn.setText(rgLabels[i]);
+            btn.setTextSize(12);
+            btn.setTypeface(null, Typeface.BOLD);
+            btn.setGravity(Gravity.CENTER);
+            btn.setTextColor(sel ? Color.WHITE : cText);
+            btn.setBackground(roundRect(sel ? cGreen : cSurface, 12, sel ? 0 : cBorder, sel ? 0 : Math.max(1, dp(0.75f))));
+            btn.setPadding(dp(6), dp(9), dp(6), dp(9));
+            btn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    prefs.setReplayGainMode(m);
+                    if (musicService != null) musicService.refreshReplayGainAndVolume();
+                    renderEqualizerTab();
+                }
+            });
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) blp.leftMargin = dp(6);
+            rgRow.addView(btn, blp);
+        }
+        rgCard.addView(rgRow);
+
+        LinearLayout rgToolsRow = new LinearLayout(this);
+        rgToolsRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rgtLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rgtLp.topMargin = dp(8);
+
+        TextView rgScanBtn = new TextView(this);
+        rgScanBtn.setText("🔍 Analizar sin etiqueta");
+        rgScanBtn.setTextSize(12);
+        rgScanBtn.setTypeface(null, Typeface.BOLD);
+        rgScanBtn.setGravity(Gravity.CENTER);
+        rgScanBtn.setTextColor(cPrimary);
+        rgScanBtn.setBackground(roundRect(cPrimarySoft, 12, 0, 0));
+        rgScanBtn.setPadding(dp(10), dp(9), dp(10), dp(9));
+        rgScanBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showReplayGainScanDialog();
+            }
+        });
+        rgToolsRow.addView(rgScanBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView preampMinus = new TextView(this);
+        preampMinus.setText("−1 dB");
+        preampMinus.setTextSize(12);
+        preampMinus.setTypeface(null, Typeface.BOLD);
+        preampMinus.setGravity(Gravity.CENTER);
+        preampMinus.setTextColor(cText);
+        preampMinus.setBackground(roundRect(cSurface, 12, cBorder, Math.max(1, dp(0.75f))));
+        preampMinus.setPadding(dp(10), dp(9), dp(10), dp(9));
+        preampMinus.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                prefs.setReplayGainPreampDb(prefs.getReplayGainPreampDb() - 1);
+                if (musicService != null) musicService.refreshReplayGainAndVolume();
+                renderEqualizerTab();
+            }
+        });
+        LinearLayout.LayoutParams pmLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pmLp.leftMargin = dp(6);
+        rgToolsRow.addView(preampMinus, pmLp);
+
+        TextView preampPlus = new TextView(this);
+        preampPlus.setText("+1 dB");
+        preampPlus.setTextSize(12);
+        preampPlus.setTypeface(null, Typeface.BOLD);
+        preampPlus.setGravity(Gravity.CENTER);
+        preampPlus.setTextColor(cText);
+        preampPlus.setBackground(roundRect(cSurface, 12, cBorder, Math.max(1, dp(0.75f))));
+        preampPlus.setPadding(dp(10), dp(9), dp(10), dp(9));
+        preampPlus.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                prefs.setReplayGainPreampDb(prefs.getReplayGainPreampDb() + 1);
+                if (musicService != null) musicService.refreshReplayGainAndVolume();
+                renderEqualizerTab();
+            }
+        });
+        LinearLayout.LayoutParams ppLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ppLp.leftMargin = dp(6);
+        rgToolsRow.addView(preampPlus, ppLp);
+
+        rgCard.addView(rgToolsRow, rgtLp);
+        page.addView(rgCard, rgLp);
+
+        // v3.1 (Bloque 1) — Motor de audio universal (LibVLC)
+        LinearLayout engCard = new LinearLayout(this);
+        engCard.setOrientation(LinearLayout.HORIZONTAL);
+        engCard.setGravity(Gravity.CENTER_VERTICAL);
+        engCard.setBackground(roundRect(cSurfaceAlt, 16, cBorder, Math.max(1, dp(0.75f))));
+        engCard.setPadding(dp(14), dp(12), dp(14), dp(12));
+        LinearLayout.LayoutParams engLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        engLp.topMargin = dp(8);
+        engLp.bottomMargin = dp(4);
+
+        LinearLayout engTexts = new LinearLayout(this);
+        engTexts.setOrientation(LinearLayout.VERTICAL);
+        TextView engTitle = new TextView(this);
+        engTitle.setText("🎬 Motor LibVLC para todo");
+        engTitle.setTextSize(14);
+        engTitle.setTypeface(null, Typeface.BOLD);
+        engTitle.setTextColor(cText);
+        engTexts.addView(engTitle);
+
+        TextView engSub = new TextView(this);
+        boolean forceVlc = prefs.isForceLibVlc();
+        engSub.setText(forceVlc
+                ? "Activo: LibVLC reproduce todos los formatos"
+                : "Automático: WMA, APE, WV y AIFF usan LibVLC; resto nativo (gapless exacto)");
+        engSub.setTextSize(11);
+        engSub.setTextColor(forceVlc ? cPrimary : cTextMuted);
+        engTexts.addView(engSub);
+        engCard.addView(engTexts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final Switch engSw = new Switch(this);
+        engSw.setChecked(forceVlc);
+        engSw.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                boolean on = engSw.isChecked();
+                prefs.setForceLibVlc(on);
+                Toast.makeText(MainActivity.this,
+                        on ? "LibVLC activo para la próxima canción"
+                                : "Modo automático: nativo + LibVLC para WMA/APE/WV/AIFF",
+                        Toast.LENGTH_LONG).show();
+                renderEqualizerTab();
+            }
+        });
+        engCard.addView(engSw);
+        page.addView(engCard, engLp);
+
         // Preajustes en español (Bloque 3 — Sonido)
         final String[] namedLabels = {"Plano", "Rock", "Pop", "Jazz", "Clásica", "Graves", "Electrónica", "Voz", "Metal", "Hip-Hop", "Acústico"};
         final short[][] namedCurves = {
@@ -3177,7 +3345,15 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         if (s == null) return;
         dlgTitle.setText(s.title);
         String extTag = !s.extension.isEmpty() ? " · " + s.extension.toUpperCase(Locale.ROOT) : "";
-        dlgMeta.setText(s.artist + " · " + s.album + extTag);
+        String engTag = musicService.isUsingVlcEngine() ? " · LibVLC" : "";
+        String rgTag = "";
+        if (prefs.getReplayGainMode() != Prefs.RG_OFF) {
+            float db = musicService.getActiveReplayGainDb();
+            if (Math.abs(db) >= 0.1f) {
+                rgTag = String.format(Locale.US, " · RG %+.1fdB", db);
+            }
+        }
+        dlgMeta.setText(s.artist + " · " + s.album + extTag + engTag + rgTag);
         dlgPlayBtn.setText(musicService.isPlaying() ? "⏸" : "▶");
 
         if (dlgArtImage != null && dlgFallbackIcon != null) {
@@ -3642,7 +3818,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         box.addView(title);
 
         TextView hint = new TextView(this);
-        hint.setText("0 s = Reproducción sin pausas (Gapless).\n1 a 10 s = Fundido cruzado suave entre pistas.");
+        hint.setText("0 s = Apagado (Reproducción sin pausas / Gapless).\n1 a 12 s = Fundido cruzado suave entre canciones.");
         hint.setTextSize(12);
         hint.setTextColor(cTextMuted);
         hint.setPadding(0, dp(4), 0, dp(10));
@@ -3659,8 +3835,8 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         box.addView(valueTv);
 
         final SeekBar sb = new SeekBar(this);
-        sb.setMax(10);
-        sb.setProgress(Math.max(0, Math.min(10, curCf)));
+        sb.setMax(12);
+        sb.setProgress(Math.max(0, Math.min(12, curCf)));
         sb.getProgressDrawable().setColorFilter(cGreen, PorterDuff.Mode.SRC_IN);
         sb.getThumb().setColorFilter(cGreen, PorterDuff.Mode.SRC_IN);
         sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -3677,7 +3853,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         });
         box.addView(sb);
 
-        int[] presets = new int[]{0, 2, 3, 5, 8, 10};
+        int[] presets = new int[]{0, 2, 4, 6, 9, 12};
         for (int rowIdx = 0; rowIdx < 2; rowIdx++) {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
@@ -5513,7 +5689,16 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     }
 
     private void showAboutChangelogDialog() {
-        String log = "v2.7 — Información técnica y de la app\n"
+        String log = "v3.1 — Bloque 1: LibVLC, Gapless, Crossfade 0–12 s y ReplayGain\n"
+                + "• Motor universal LibVLC 3.6.5 integrado: reproduce WMA, APE, WV, AIFF y más sin códecs aparte.\n"
+                + "• Reproducción sin pausas (gapless) y fundido cruzado ajustable de 0 a 12 segundos.\n"
+                + "• ReplayGain real (lee etiquetas MP3/FLAC/OGG/Opus/M4A + analizador RMS offline).\n"
+                + "• Interruptor en Ecualizador para modo Automático o forzar LibVLC.\n\n"
+                + "v3.0 — Perfiles por salida, bucle A–B, marcadores, modo Auto, recortador/tonos y Wi-Fi.\n"
+                + "v2.10 — Duplicados, limpiar nombres, salud, auto-organizador y editor MP3.\n"
+                + "v2.9 — Carátulas ultrarrápidas con caché RAM + disco sin pantallazo negro.\n"
+                + "v2.8 — Papelera (30 días) y Compartir universal.\n"
+                + "v2.7 — Información técnica y de la app\n"
                 + "• Ficha técnica real (bitrate, kHz, canales, códec, año, ruta).\n"
                 + "• Pantalla Acerca de, Buscar actualizaciones en GitHub y Privacidad.\n"
                 + "• Diagnóstico de efectos de audio, tamaño BD/caché y Limpiar caché.\n"
@@ -5784,6 +5969,9 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                     Toast.makeText(MainActivity.this, "Reproduce una canción primero", Toast.LENGTH_SHORT).show();
                 }
             }
+        }));
+        box.addView(makeMenuRow("📊  Analizar volumen (ReplayGain)", cPrimary, new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); showReplayGainScanDialog(); }
         }));
 
         TextView close = new TextView(this);
@@ -6284,6 +6472,143 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                     pendingTagData = null;
                     pendingTagCoverBytes = null;
                 }
+            }
+        }).start();
+    }
+
+    // ---- v3.1 (Bloque 1): Analizador offline de ReplayGain ----
+    private void showReplayGainScanDialog() {
+        final List<Song> snapshot = new ArrayList<>();
+        for (Song s : allSongs) {
+            if (s != null && s.id > 0 && s.path != null
+                    && !s.path.startsWith("http://") && !s.path.startsWith("https://")) {
+                snapshot.add(s);
+            }
+        }
+        if (snapshot.isEmpty()) {
+            Toast.makeText(this, "No hay canciones locales para analizar", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dlg.setCancelable(false);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(18), dp(20), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView t = new TextView(this);
+        t.setText("📊 Analizando volumen (ReplayGain)");
+        t.setTextSize(17);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(cText);
+        box.addView(t);
+
+        final TextView statusTv = new TextView(this);
+        statusTv.setText("Revisando etiquetas existentes y analizando canciones sin etiqueta…");
+        statusTv.setTextSize(12);
+        statusTv.setTextColor(cTextMuted);
+        statusTv.setPadding(0, dp(4), 0, dp(10));
+        box.addView(statusTv);
+
+        final android.widget.ProgressBar pb = new android.widget.ProgressBar(
+                this, null, android.R.attr.progressBarStyleHorizontal);
+        pb.setMax(snapshot.size());
+        pb.setProgress(0);
+        box.addView(pb, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final boolean[] cancelled = {false};
+        final TextView actionBtn = makeMenuRow("Detener", Color.parseColor("#D93025"), new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                cancelled[0] = true;
+                dlg.dismiss();
+            }
+        });
+        actionBtn.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams abLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        abLp.topMargin = dp(12);
+        actionBtn.setLayoutParams(abLp);
+        box.addView(actionBtn);
+
+        showRoundedDialog(dlg, box);
+
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final LibraryDb db = LibraryDb.get(MainActivity.this);
+                int already = 0;
+                int tagged = 0;
+                int analyzed = 0;
+                int skipped = 0;
+
+                for (int i = 0; i < snapshot.size(); i++) {
+                    if (cancelled[0]) break;
+                    final int idx = i + 1;
+                    final Song s = snapshot.get(i);
+                    ReplayGainHelper.GainInfo existing = db.getReplayGain(s.id);
+                    if (existing != null) {
+                        already++;
+                    } else {
+                        ReplayGainHelper.GainInfo gi = ReplayGainHelper.readTags(MainActivity.this, s);
+                        if (gi != null) {
+                            db.saveReplayGain(s.id, gi);
+                            tagged++;
+                        } else {
+                            gi = ReplayGainHelper.analyzeTrackLoudness(MainActivity.this, s);
+                            if (gi != null) {
+                                db.saveReplayGain(s.id, gi);
+                                analyzed++;
+                            } else {
+                                skipped++;
+                            }
+                        }
+                    }
+                    final int fAlready = already, fTagged = tagged, fAnalyzed = analyzed;
+                    if (idx == 1 || idx % 2 == 0 || idx == snapshot.size()) {
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (!dlg.isShowing()) return;
+                                pb.setProgress(idx);
+                                statusTv.setText(idx + " / " + snapshot.size() + " · " + s.title
+                                        + "\nListas: " + fAlready + " · Etiquetas: " + fTagged + " · Analizadas: " + fAnalyzed);
+                            }
+                        });
+                    }
+                }
+
+                final int fAlready = already, fTagged = tagged, fAnalyzed = analyzed, fSkipped = skipped;
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (prefs.getReplayGainMode() == Prefs.RG_OFF && (fTagged + fAnalyzed) > 0) {
+                            prefs.setReplayGainMode(Prefs.RG_TRACK);
+                        }
+                        if (musicService != null) musicService.refreshReplayGainAndVolume();
+                        if (dlg.isShowing()) {
+                            dlg.setCancelable(true);
+                            statusTv.setText((cancelled[0] ? "Análisis detenido." : "¡Análisis completo! ✓")
+                                    + "\n• Ya guardadas: " + fAlready
+                                    + "\n• Con etiqueta ReplayGain: " + fTagged
+                                    + "\n• Analizadas por RMS: " + fAnalyzed
+                                    + (fSkipped > 0 ? "\n• Omitidas (formato sin decodificador RMS): " + fSkipped : ""));
+                            actionBtn.setText("Listo");
+                            actionBtn.setTextColor(Color.WHITE);
+                            actionBtn.setBackground(roundRect(cGreen, 12, 0, 0));
+                            actionBtn.setOnClickListener(new View.OnClickListener() {
+                                @Override
+                                public void onClick(View v) {
+                                    dlg.dismiss();
+                                    if (activeTab == TAB_EQ) renderEqualizerTab();
+                                }
+                            });
+                        }
+                    }
+                });
             }
         }).start();
     }
