@@ -188,6 +188,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     private ScrollView lyricsScrollView;
     private List<TextView> lyricsLineViews = new ArrayList<>();
     private final Map<Long, LyricsParser.Result> manualLyricsCache = new HashMap<>();
+    private final Map<Long, String> rawLyricsTextCache = new HashMap<>();
     private final Map<Long, List<SubtitleParser.Cue>> manualSubCache = new HashMap<>();
     private long pendingPickerSongId = -1;
 
@@ -4521,6 +4522,16 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             }
         }));
 
+        if (song.path != null && !song.path.startsWith("http://") && !song.path.startsWith("https://")) {
+            box.addView(makeMenuRow("🖼  Buscar carátula en internet", cPrimary, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    dlg.dismiss();
+                    showFindCoverDialog(song, null);
+                }
+            }));
+        }
+
         if (song.path != null && song.path.toLowerCase(Locale.ROOT).endsWith(".mp3")) {
             box.addView(makeMenuRow("🏷  Editar etiquetas y portada (MP3)", cPrimary, new View.OnClickListener() {
                 @Override
@@ -4775,6 +4786,73 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         });
         actions.addView(pickSubBtn, sbLp);
         root.addView(actions, aLp);
+
+        // v3.3 (Bloque 3): Descargar de LRCLIB + incrustar/quitar dentro del MP3
+        LinearLayout lrcActions2 = new LinearLayout(this);
+        lrcActions2.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams a2Lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        a2Lp.bottomMargin = dp(10);
+
+        TextView lrclibBtn = new TextView(this);
+        lrclibBtn.setText("🌐 Buscar en LRCLIB");
+        lrclibBtn.setGravity(Gravity.CENTER);
+        lrclibBtn.setTextSize(12);
+        lrclibBtn.setTypeface(null, Typeface.BOLD);
+        lrclibBtn.setTextColor(Color.WHITE);
+        lrclibBtn.setPadding(dp(8), dp(10), dp(8), dp(10));
+        lrclibBtn.setBackground(roundRect(cPrimary, 14, 0, 0));
+        lrclibBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                fetchLyricsFromLrclib(song);
+            }
+        });
+        lrcActions2.addView(lrclibBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f));
+
+        final boolean isMp3 = song.path != null && song.path.toLowerCase(Locale.ROOT).endsWith(".mp3");
+        if (isMp3 && loaded != null && !loaded.lines.isEmpty()) {
+            final LyricsParser.Result fLoaded = loaded;
+            TextView embedBtn = new TextView(this);
+            embedBtn.setText("💾 Incrustar");
+            embedBtn.setGravity(Gravity.CENTER);
+            embedBtn.setTextSize(12);
+            embedBtn.setTypeface(null, Typeface.BOLD);
+            embedBtn.setTextColor(cGreen);
+            embedBtn.setPadding(dp(8), dp(10), dp(8), dp(10));
+            embedBtn.setBackground(roundRect(cGreenSoft, 14, 0, 0));
+            LinearLayout.LayoutParams ebLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            ebLp.leftMargin = dp(6);
+            embedBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    embedLyricsInMp3(song, fLoaded);
+                }
+            });
+            lrcActions2.addView(embedBtn, ebLp);
+        }
+
+        if (isMp3) {
+            TextView remBtn = new TextView(this);
+            remBtn.setText("🗑 Quitar");
+            remBtn.setGravity(Gravity.CENTER);
+            remBtn.setTextSize(12);
+            remBtn.setTypeface(null, Typeface.BOLD);
+            remBtn.setTextColor(Color.parseColor("#D93025"));
+            remBtn.setPadding(dp(8), dp(10), dp(8), dp(10));
+            remBtn.setBackground(roundRect(cSurfaceAlt, 14, cBorder, Math.max(1, dp(0.75f))));
+            LinearLayout.LayoutParams rbLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rbLp.leftMargin = dp(6);
+            remBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    removeLyricsFromMp3(song);
+                }
+            });
+            lrcActions2.addView(remBtn, rbLp);
+        }
+        root.addView(lrcActions2, a2Lp);
 
         lyricsScrollView = new ScrollView(this);
         LinearLayout linesCol = new LinearLayout(this);
@@ -6024,7 +6102,12 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     }
 
     private void showAboutChangelogDialog() {
-        String log = "v3.2 — Bloque 2: EQ 10 bandas, perfiles y búsqueda inteligente\n"
+        String log = "v3.3 — Bloque 3: Letras LRCLIB, carátulas y subtítulos automáticos\n"
+                + "• Descarga real de letras sincronizadas desde LRCLIB (sin API key).\n"
+                + "• Incrusta la letra (USLT + SYLT) dentro del archivo MP3 con opción de quitarla.\n"
+                + "• Buscador automático de carátulas HD (600×600) con vista previa antes de aplicar/incrustar.\n"
+                + "• Descarga de subtítulos .srt para videos con selector de idioma (Español, Inglés, etc.).\n\n"
+                + "v3.2 — Bloque 2: EQ 10 bandas, perfiles y búsqueda inteligente\n"
                 + "• Ecualizador real de 10 bandas (31 Hz–16 kHz) con Preamplificador (−12 a +12 dB).\n"
                 + "• Perfiles de EQ automáticos por canción y por género (se aplican solos al reproducir).\n"
                 + "• Búsqueda tolerante a errores de escritura y tildes (fuzzy search).\n"
@@ -6315,6 +6398,9 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         }));
         box.addView(makeMenuRow("📝  Indexar letras (buscar por frase)", cGreen, new View.OnClickListener() {
             @Override public void onClick(View v) { dlg.dismiss(); showIndexLyricsDialog(); }
+        }));
+        box.addView(makeMenuRow("🖼  Buscar carátulas faltantes", cPrimary, new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); showMissingCoversWizard(); }
         }));
 
         TextView close = new TextView(this);
@@ -6817,6 +6903,335 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 }
             }
         }).start();
+    }
+
+    // ---- v3.3 (Bloque 3): LRCLIB + incrustar/quitar letra MP3 + carátulas automáticas con vista previa ----
+    private void fetchLyricsFromLrclib(final Song song) {
+        if (song == null) return;
+        Toast.makeText(this, "Buscando letra en LRCLIB…", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    final LrclibClient.LrcResponse resp = LrclibClient.fetchForSong(song);
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (resp == null) {
+                                Toast.makeText(MainActivity.this,
+                                        "No se encontró letra en LRCLIB para «" + song.title + "»",
+                                        Toast.LENGTH_LONG).show();
+                                return;
+                            }
+                            final String rawText = resp.bestText();
+                            final LyricsParser.Result parsed = LyricsParser.parseLrcText(
+                                    rawText, resp.hasSynced() ? "LRCLIB (sincronizada)" : "LRCLIB (texto)");
+                            if (parsed == null || parsed.lines.isEmpty()) {
+                                Toast.makeText(MainActivity.this, "LRCLIB devolvió una letra vacía", Toast.LENGTH_SHORT).show();
+                                return;
+                            }
+                            manualLyricsCache.put(song.id, parsed);
+                            rawLyricsTextCache.put(song.id, rawText);
+                            StringBuilder plain = new StringBuilder();
+                            for (LyricsParser.Line l : parsed.lines) {
+                                if (l.text != null && !l.text.trim().isEmpty()) {
+                                    plain.append(l.text.trim()).append('\n');
+                                }
+                            }
+                            if (song.id > 0 && plain.length() > 0) {
+                                db.saveLyricsIndex(song.id, plain.toString(), parsed.source);
+                            }
+                            showLyricsDialog(song);
+                            boolean isMp3 = song.path != null && song.path.toLowerCase(Locale.ROOT).endsWith(".mp3");
+                            Toast.makeText(MainActivity.this,
+                                    (resp.hasSynced() ? "¡Letra sincronizada descargada! " : "¡Letra descargada! ")
+                                            + (isMp3 ? "Toca «💾 Incrustar» para guardarla dentro del MP3." : "Ya quedó indexada para buscar frases."),
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    });
+                } catch (final Exception e) {
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            Toast.makeText(MainActivity.this,
+                                    "Error consultando LRCLIB: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                        }
+                    });
+                }
+            }
+        }).start();
+    }
+
+    private void embedLyricsInMp3(final Song song, final LyricsParser.Result loaded) {
+        if (song == null || loaded == null || loaded.lines.isEmpty()) return;
+        String raw = rawLyricsTextCache.get(song.id);
+        if (raw == null || raw.trim().isEmpty()) {
+            StringBuilder sb = new StringBuilder();
+            for (LyricsParser.Line l : loaded.lines) {
+                if (loaded.synced && l.timeMs >= 0) {
+                    long m = l.timeMs / 60000L;
+                    long s = (l.timeMs % 60000L) / 1000L;
+                    long cs = (l.timeMs % 1000L) / 10L;
+                    sb.append(String.format(Locale.US, "[%02d:%02d.%02d]%s\n", m, s, cs, l.text));
+                } else {
+                    sb.append(l.text).append('\n');
+                }
+            }
+            raw = sb.toString();
+        }
+        final String textToWrite = raw;
+        Toast.makeText(this, "Incrustando letra dentro del MP3…", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Mp3TagEditor.embedLyricsToMp3(MainActivity.this, song, textToWrite, loaded.lines, loaded.synced);
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            Toast.makeText(MainActivity.this,
+                                    "¡Letra incrustada en el MP3! ✓ Ahora viaja con el archivo.", Toast.LENGTH_LONG).show();
+                        }
+                    });
+                } catch (final Exception e) {
+                    AppLog.log(MainActivity.this, "LyricsEmbed", "Error: " + e.getMessage());
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            Toast.makeText(MainActivity.this,
+                                    "No se pudo escribir en el MP3: " + e.getMessage()
+                                            + "\n(En Android 12 usa primero «Editar etiquetas» para dar permiso de escritura.)",
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    });
+                }
+            }
+        }).start();
+    }
+
+    private void removeLyricsFromMp3(final Song song) {
+        if (song == null) return;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    final boolean removed = Mp3TagEditor.removeLyricsFromMp3(MainActivity.this, song);
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            manualLyricsCache.remove(song.id);
+                            rawLyricsTextCache.remove(song.id);
+                            Toast.makeText(MainActivity.this,
+                                    removed ? "Letra quitada del archivo MP3 ✓" : "Este MP3 no tenía letras incrustadas",
+                                    Toast.LENGTH_LONG).show();
+                            showLyricsDialog(song);
+                        }
+                    });
+                } catch (final Exception e) {
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            Toast.makeText(MainActivity.this,
+                                    "No se pudo quitar la letra: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                        }
+                    });
+                }
+            }
+        }).start();
+    }
+
+    private void showMissingCoversWizard() {
+        final List<Song> missing = new ArrayList<>();
+        for (Song s : allSongs) {
+            if (s != null && s.id > 0 && s.path != null
+                    && !s.path.startsWith("http://") && !s.path.startsWith("https://")) {
+                if (!ArtworkLoader.hasLocalCover(this, s)) {
+                    missing.add(s);
+                }
+            }
+        }
+        if (missing.isEmpty()) {
+            Toast.makeText(this, "¡Todas tus canciones cargadas ya tienen carátula! 🎉", Toast.LENGTH_LONG).show();
+            return;
+        }
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(18), dp(20), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView t = new TextView(this);
+        t.setText("🖼 Canciones sin carátula (" + missing.size() + ")");
+        t.setTextSize(17);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(cText);
+        box.addView(t);
+
+        TextView sub = new TextView(this);
+        sub.setText("Toca una canción para descargar una vista previa HD (600×600) antes de aplicarla.");
+        sub.setTextSize(12);
+        sub.setTextColor(cTextMuted);
+        sub.setPadding(0, dp(3), 0, dp(10));
+        box.addView(sub);
+
+        ScrollView sv = new ScrollView(this);
+        LinearLayout inner = new LinearLayout(this);
+        inner.setOrientation(LinearLayout.VERTICAL);
+        int lim = Math.min(missing.size(), 40);
+        for (int i = 0; i < lim; i++) {
+            final Song s = missing.get(i);
+            inner.addView(makeMenuRow("♫  " + s.title + " · " + s.artist, cText, new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    dlg.dismiss();
+                    showFindCoverDialog(s, new Runnable() {
+                        @Override public void run() { showMissingCoversWizard(); }
+                    });
+                }
+            }));
+        }
+        if (missing.size() > lim) {
+            TextView more = new TextView(this);
+            more.setText("… y " + (missing.size() - lim) + " más.");
+            more.setTextColor(cTextMuted);
+            more.setPadding(dp(6), dp(6), dp(6), dp(6));
+            inner.addView(more);
+        }
+        sv.addView(inner);
+        box.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(280)));
+
+        TextView close = new TextView(this);
+        close.setText("Cerrar");
+        close.setGravity(Gravity.CENTER);
+        close.setTextSize(14);
+        close.setTextColor(cTextMuted);
+        close.setPadding(dp(12), dp(10), dp(12), dp(4));
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); }
+        });
+        box.addView(close);
+        showRoundedDialog(dlg, box);
+    }
+
+    private void showFindCoverDialog(final Song song, final Runnable onDone) {
+        if (song == null) return;
+        Toast.makeText(this, "Buscando carátula HD para «" + song.title + "»…", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    final CoverArtHelper.CoverResult res = CoverArtHelper.searchAndDownload(song);
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (res == null || res.jpegBytes == null) {
+                                Toast.makeText(MainActivity.this,
+                                        "No se encontró carátula para «" + song.title + "»", Toast.LENGTH_LONG).show();
+                                return;
+                            }
+                            showCoverPreviewDialog(song, res, onDone);
+                        }
+                    });
+                } catch (final Exception e) {
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            Toast.makeText(MainActivity.this,
+                                    "Error buscando carátula: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                        }
+                    });
+                }
+            }
+        }).start();
+    }
+
+    private void showCoverPreviewDialog(final Song song, final CoverArtHelper.CoverResult res, final Runnable onDone) {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.setPadding(dp(20), dp(18), dp(20), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView t = new TextView(this);
+        t.setText("🖼 Vista previa de carátula");
+        t.setTextSize(17);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(cText);
+        box.addView(t);
+
+        ImageView iv = new ImageView(this);
+        android.graphics.Bitmap bmp = android.graphics.BitmapFactory.decodeByteArray(
+                res.jpegBytes, 0, res.jpegBytes.length);
+        iv.setImageBitmap(bmp);
+        iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(dp(220), dp(220));
+        ivLp.topMargin = dp(12);
+        ivLp.bottomMargin = dp(10);
+        box.addView(iv, ivLp);
+
+        TextView meta = new TextView(this);
+        meta.setText(res.trackName + "\n" + res.artistName + " · " + res.albumName
+                + "\n(" + (res.jpegBytes.length / 1024) + " KB · HD)");
+        meta.setTextSize(12);
+        meta.setTextColor(cTextMuted);
+        meta.setGravity(Gravity.CENTER);
+        meta.setPadding(0, 0, 0, dp(12));
+        box.addView(meta);
+
+        final boolean isMp3 = song.path != null && song.path.toLowerCase(Locale.ROOT).endsWith(".mp3");
+        if (isMp3) {
+            TextView embedBtn = makeMenuRow("✓  Incrustar en el archivo MP3", Color.WHITE, new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    dlg.dismiss();
+                    new Thread(new Runnable() {
+                        @Override public void run() {
+                            ArtworkLoader.saveOverrideCover(MainActivity.this, song, res.jpegBytes);
+                            String msg;
+                            try {
+                                Mp3TagEditor.embedCoverToMp3(MainActivity.this, song, res.jpegBytes);
+                                msg = "¡Carátula incrustada en el MP3 y aplicada! ✓";
+                            } catch (Exception e) {
+                                msg = "Guardada en la app ✓ (no se pudo incrustar en MP3: " + e.getMessage() + ")";
+                            }
+                            final String fMsg = msg;
+                            runOnUiThread(new Runnable() {
+                                @Override public void run() {
+                                    Toast.makeText(MainActivity.this, fMsg, Toast.LENGTH_LONG).show();
+                                    updatePlayerDialogContent();
+                                    updateMiniPlayer();
+                                    if (activeAdapter != null) activeAdapter.notifyDataSetChanged();
+                                    if (onDone != null) onDone.run();
+                                }
+                            });
+                        }
+                    }).start();
+                }
+            });
+            embedBtn.setGravity(Gravity.CENTER);
+            embedBtn.setBackground(roundRect(cGreen, 12, 0, 0));
+            box.addView(embedBtn);
+        }
+
+        box.addView(makeMenuRow(isMp3 ? "💾  Solo guardar en la app (sin tocar archivo)" : "✓  Guardar como portada en la app",
+                cPrimary, new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        dlg.dismiss();
+                        ArtworkLoader.saveOverrideCover(MainActivity.this, song, res.jpegBytes);
+                        Toast.makeText(MainActivity.this, "Carátula aplicada al instante ✓", Toast.LENGTH_SHORT).show();
+                        updatePlayerDialogContent();
+                        updateMiniPlayer();
+                        if (activeAdapter != null) activeAdapter.notifyDataSetChanged();
+                        if (onDone != null) onDone.run();
+                    }
+                }));
+
+        TextView cancel = new TextView(this);
+        cancel.setText("Descartar");
+        cancel.setGravity(Gravity.CENTER);
+        cancel.setTextSize(14);
+        cancel.setTextColor(cTextMuted);
+        cancel.setPadding(dp(12), dp(8), dp(12), dp(4));
+        cancel.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); }
+        });
+        box.addView(cancel);
+        showRoundedDialog(dlg, box);
     }
 
     // ---- v3.2 (Bloque 2): Gestor de perfiles EQ por canción/género e indexador de letras ----

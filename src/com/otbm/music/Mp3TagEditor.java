@@ -1,7 +1,6 @@
 package com.otbm.music;
 
 import android.content.Context;
-import android.net.Uri;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -13,8 +12,10 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Editor real de etiquetas ID3v2.3 y carátula incrustada (APIC) para archivos MP3 en Java puro.
- * Permite que los cambios (Título, Artista, Álbum, Género, Año y Portada) viajen DENTRO del archivo.
+ * Editor real de etiquetas ID3v2.3 para archivos MP3 en Java puro (v3.3 — Bloque 3):
+ * - Título, Artista, Álbum, Género, Año y Carátula (APIC).
+ * - Incrusta y elimina letras sincronizadas (SYLT) y de texto/LRC (USLT)
+ *   conservando siempre el resto de etiquetas y portada del archivo.
  */
 public class Mp3TagEditor {
 
@@ -27,38 +28,246 @@ public class Mp3TagEditor {
         public byte[] coverJpeg = null;
     }
 
+    private static class RawFrame {
+        final String id;
+        final byte[] body;
+        RawFrame(String id, byte[] body) {
+            this.id = id;
+            this.body = body;
+        }
+    }
+
     public static boolean writeTagsToMp3(Context ctx, Song song, Tags tags) throws Exception {
+        byte[] oldBytes = readMp3Bytes(ctx, song);
+        ParsedId3 parsed = parseExistingId3(oldBytes);
+
+        List<RawFrame> outFrames = new ArrayList<>();
+        // Conserva frames no reemplazados (ej: USLT, SYLT, TDRC, etc.)
+        for (RawFrame rf : parsed.frames) {
+            if (rf.id.equals("TIT2") || rf.id.equals("TPE1") || rf.id.equals("TALB")
+                    || rf.id.equals("TCON") || rf.id.equals("TYER")) {
+                continue;
+            }
+            if (rf.id.equals("APIC") && tags.coverJpeg != null && tags.coverJpeg.length > 0) {
+                continue;
+            }
+            outFrames.add(rf);
+        }
+
+        if (tags.title != null && !tags.title.isEmpty()) outFrames.add(makeTextFrame("TIT2", tags.title));
+        if (tags.artist != null && !tags.artist.isEmpty()) outFrames.add(makeTextFrame("TPE1", tags.artist));
+        if (tags.album != null && !tags.album.isEmpty()) outFrames.add(makeTextFrame("TALB", tags.album));
+        if (tags.genre != null && !tags.genre.isEmpty()) outFrames.add(makeTextFrame("TCON", tags.genre));
+        if (tags.year != null && !tags.year.isEmpty()) outFrames.add(makeTextFrame("TYER", tags.year));
+
+        if (tags.coverJpeg != null && tags.coverJpeg.length > 0) {
+            outFrames.add(makeApicFrame(tags.coverJpeg));
+        }
+
+        return writeMp3WithFrames(ctx, song, outFrames, oldBytes, parsed.audioOffset);
+    }
+
+    public static boolean embedCoverToMp3(Context ctx, Song song, byte[] jpegBytes) throws Exception {
+        if (jpegBytes == null || jpegBytes.length < 256) throw new Exception("Imagen vacía o inválida");
+        byte[] oldBytes = readMp3Bytes(ctx, song);
+        ParsedId3 parsed = parseExistingId3(oldBytes);
+
+        List<RawFrame> outFrames = new ArrayList<>();
+        for (RawFrame rf : parsed.frames) {
+            if (!"APIC".equals(rf.id)) outFrames.add(rf);
+        }
+        outFrames.add(makeApicFrame(jpegBytes));
+        return writeMp3WithFrames(ctx, song, outFrames, oldBytes, parsed.audioOffset);
+    }
+
+    /**
+     * Incrusta letra (texto LRC en USLT + marcas de tiempo binarias en SYLT si está sincronizada)
+     * dentro del archivo MP3 conservando etiquetas y carátula.
+     */
+    public static boolean embedLyricsToMp3(Context ctx, Song song, String lrcOrPlainText,
+                                           List<LyricsParser.Line> lines, boolean synced) throws Exception {
+        if (lrcOrPlainText == null || lrcOrPlainText.trim().isEmpty()) {
+            throw new Exception("La letra está vacía");
+        }
+        byte[] oldBytes = readMp3Bytes(ctx, song);
+        ParsedId3 parsed = parseExistingId3(oldBytes);
+
+        List<RawFrame> outFrames = new ArrayList<>();
+        for (RawFrame rf : parsed.frames) {
+            if (!"USLT".equals(rf.id) && !"SYLT".equals(rf.id)) {
+                outFrames.add(rf);
+            }
+        }
+        // USLT con el texto completo (si es LRC conserva los tiempos [mm:ss.xx] para máxima compatibilidad)
+        outFrames.add(makeUsltFrame(lrcOrPlainText));
+
+        // SYLT binario estándar ID3v2.3 (si trae tiempos)
+        if (synced && lines != null && !lines.isEmpty()) {
+            RawFrame sylt = makeSyltFrame(lines);
+            if (sylt != null) outFrames.add(sylt);
+        }
+        return writeMp3WithFrames(ctx, song, outFrames, oldBytes, parsed.audioOffset);
+    }
+
+    /** Elimina las letras incrustadas (USLT y SYLT) sin tocar título, artista, álbum ni carátula. */
+    public static boolean removeLyricsFromMp3(Context ctx, Song song) throws Exception {
+        byte[] oldBytes = readMp3Bytes(ctx, song);
+        ParsedId3 parsed = parseExistingId3(oldBytes);
+
+        List<RawFrame> outFrames = new ArrayList<>();
+        boolean removed = false;
+        for (RawFrame rf : parsed.frames) {
+            if ("USLT".equals(rf.id) || "SYLT".equals(rf.id)) {
+                removed = true;
+            } else {
+                outFrames.add(rf);
+            }
+        }
+        if (!removed) return false;
+        return writeMp3WithFrames(ctx, song, outFrames, oldBytes, parsed.audioOffset);
+    }
+
+    private static RawFrame makeTextFrame(String id, String text) throws Exception {
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        body.write(0x01); // UTF-16 con BOM
+        body.write(0xFF);
+        body.write(0xFE);
+        body.write(text.getBytes(StandardCharsets.UTF_16LE));
+        return new RawFrame(id, body.toByteArray());
+    }
+
+    private static RawFrame makeApicFrame(byte[] jpegBytes) throws Exception {
+        ByteArrayOutputStream apic = new ByteArrayOutputStream();
+        apic.write(0x00);
+        apic.write("image/jpeg".getBytes(StandardCharsets.ISO_8859_1));
+        apic.write(0x00);
+        apic.write(0x03); // Front cover
+        apic.write(0x00);
+        apic.write(jpegBytes);
+        return new RawFrame("APIC", apic.toByteArray());
+    }
+
+    private static RawFrame makeUsltFrame(String text) throws Exception {
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        body.write(0x01); // UTF-16 con BOM
+        body.write('s');
+        body.write('p');
+        body.write('a');
+        body.write(0xFF);
+        body.write(0xFE);
+        body.write(0x00);
+        body.write(0x00); // descripción vacía UTF-16
+        body.write(0xFF);
+        body.write(0xFE);
+        body.write(text.getBytes(StandardCharsets.UTF_16LE));
+        return new RawFrame("USLT", body.toByteArray());
+    }
+
+    private static RawFrame makeSyltFrame(List<LyricsParser.Line> lines) {
+        try {
+            ByteArrayOutputStream body = new ByteArrayOutputStream();
+            body.write(0x01); // UTF-16 con BOM
+            body.write('s');
+            body.write('p');
+            body.write('a');
+            body.write(0x02); // Timestamp format: milisegundos
+            body.write(0x01); // Content type: lyrics
+            body.write(0xFF);
+            body.write(0xFE);
+            body.write(0x00);
+            body.write(0x00); // descriptor vacío
+            int added = 0;
+            for (LyricsParser.Line l : lines) {
+                if (l.timeMs < 0 || l.text == null || l.text.trim().isEmpty()) continue;
+                body.write(0xFF);
+                body.write(0xFE);
+                body.write(l.text.trim().getBytes(StandardCharsets.UTF_16LE));
+                body.write(0x00);
+                body.write(0x00);
+                long t = Math.max(0, l.timeMs);
+                body.write((int) ((t >> 24) & 0xFF));
+                body.write((int) ((t >> 16) & 0xFF));
+                body.write((int) ((t >> 8) & 0xFF));
+                body.write((int) (t & 0xFF));
+                added++;
+            }
+            if (added == 0) return null;
+            return new RawFrame("SYLT", body.toByteArray());
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static class ParsedId3 {
+        final int audioOffset;
+        final List<RawFrame> frames;
+        ParsedId3(int audioOffset, List<RawFrame> frames) {
+            this.audioOffset = audioOffset;
+            this.frames = frames;
+        }
+    }
+
+    private static ParsedId3 parseExistingId3(byte[] d) {
+        List<RawFrame> frames = new ArrayList<>();
+        int audioOffset = 0;
+        if (d.length >= 10 && d[0] == 'I' && d[1] == 'D' && d[2] == '3') {
+            int version = d[3] & 0xFF;
+            int tagSize = readSynchSafe(d, 6);
+            audioOffset = Math.min(d.length, 10 + tagSize);
+            if (version == 3 || version == 4) {
+                int pos = 10;
+                while (pos + 10 <= audioOffset) {
+                    if (d[pos] == 0) break;
+                    String id = new String(d, pos, 4, StandardCharsets.ISO_8859_1);
+                    int size = (version == 4) ? readSynchSafe(d, pos + 4) : readInt32(d, pos + 4);
+                    pos += 10;
+                    if (size <= 0 || pos + size > audioOffset) break;
+                    if (id.matches("[A-Z0-9]{4}")) {
+                        byte[] body = new byte[size];
+                        System.arraycopy(d, pos, body, 0, size);
+                        frames.add(new RawFrame(id, body));
+                    }
+                    pos += size;
+                }
+            }
+        }
+        return new ParsedId3(audioOffset, frames);
+    }
+
+    private static byte[] readMp3Bytes(Context ctx, Song song) throws Exception {
         if (song == null || song.path == null || !song.path.toLowerCase().endsWith(".mp3")) {
             throw new Exception("La edición incrustada solo aplica a archivos .mp3");
         }
         File origFile = new File(song.path);
-        byte[] oldBytes;
         if (origFile.exists() && origFile.canRead()) {
-            oldBytes = readAll(new FileInputStream(origFile));
+            return readAll(new FileInputStream(origFile));
         } else if (song.contentUri != null) {
             try (InputStream is = ctx.getContentResolver().openInputStream(song.contentUri)) {
                 if (is == null) throw new Exception("No se pudo leer el MP3");
-                oldBytes = readAll(is);
-            }
-        } else {
-            throw new Exception("Archivo no accesible");
-        }
-
-        // Calcula dónde empieza realmente el audio MP3 (saltando el encabezado ID3v2 anterior si existe)
-        int audioOffset = 0;
-        byte[] existingApic = null;
-        if (oldBytes.length >= 10 && oldBytes[0] == 'I' && oldBytes[1] == 'D' && oldBytes[2] == '3') {
-            int version = oldBytes[3] & 0xFF;
-            int tagSize = readSynchSafe(oldBytes, 6);
-            audioOffset = Math.min(oldBytes.length, 10 + tagSize);
-            // Conserva la carátula incrustada existente si el usuario no eligió una nueva
-            if (tags.coverJpeg == null && (version == 3 || version == 4)) {
-                existingApic = extractApicFrameBytes(oldBytes, 10, audioOffset, version);
+                return readAll(is);
             }
         }
+        throw new Exception("Archivo no accesible");
+    }
 
-        byte[] newTag = buildId3v23Tag(tags, existingApic);
-        // Escribe primero a archivo temporal y luego sobrescribe vía ContentResolver (compatible Scoped Storage)
+    private static boolean writeMp3WithFrames(Context ctx, Song song, List<RawFrame> outFrames,
+                                              byte[] oldBytes, int audioOffset) throws Exception {
+        ByteArrayOutputStream framesBytes = new ByteArrayOutputStream();
+        for (RawFrame rf : outFrames) {
+            writeRawFrame(framesBytes, rf.id, rf.body);
+        }
+        byte[] body = framesBytes.toByteArray();
+        ByteArrayOutputStream tag = new ByteArrayOutputStream();
+        tag.write('I');
+        tag.write('D');
+        tag.write('3');
+        tag.write(0x03);
+        tag.write(0x00);
+        tag.write(0x00);
+        writeSynchSafe(tag, body.length);
+        tag.write(body);
+        byte[] newTag = tag.toByteArray();
+
         if (song.contentUri != null && "content".equals(song.contentUri.getScheme())) {
             try (OutputStream os = ctx.getContentResolver().openOutputStream(song.contentUri, "wt")) {
                 if (os == null) throw new Exception("Android bloqueó la escritura; concede permiso primero");
@@ -68,6 +277,7 @@ public class Mp3TagEditor {
                 return true;
             }
         } else {
+            File origFile = new File(song.path);
             File tmp = new File(origFile.getParentFile(), ".tmp_otbm_" + System.currentTimeMillis() + ".mp3");
             try (FileOutputStream fos = new FileOutputStream(tmp)) {
                 fos.write(newTag);
@@ -81,49 +291,6 @@ public class Mp3TagEditor {
         }
     }
 
-    private static byte[] buildId3v23Tag(Tags tags, byte[] preserveApicBody) throws Exception {
-        ByteArrayOutputStream frames = new ByteArrayOutputStream();
-        if (tags.title != null && !tags.title.isEmpty()) writeTextFrame(frames, "TIT2", tags.title);
-        if (tags.artist != null && !tags.artist.isEmpty()) writeTextFrame(frames, "TPE1", tags.artist);
-        if (tags.album != null && !tags.album.isEmpty()) writeTextFrame(frames, "TALB", tags.album);
-        if (tags.genre != null && !tags.genre.isEmpty()) writeTextFrame(frames, "TCON", tags.genre);
-        if (tags.year != null && !tags.year.isEmpty()) writeTextFrame(frames, "TYER", tags.year);
-
-        if (tags.coverJpeg != null && tags.coverJpeg.length > 0) {
-            ByteArrayOutputStream apic = new ByteArrayOutputStream();
-            apic.write(0x00); // ISO-8859-1 para mime/desc
-            apic.write("image/jpeg".getBytes(StandardCharsets.ISO_8859_1));
-            apic.write(0x00);
-            apic.write(0x03); // Front cover
-            apic.write(0x00); // Empty description
-            apic.write(tags.coverJpeg);
-            writeRawFrame(frames, "APIC", apic.toByteArray());
-        } else if (preserveApicBody != null && preserveApicBody.length > 0) {
-            writeRawFrame(frames, "APIC", preserveApicBody);
-        }
-
-        byte[] body = frames.toByteArray();
-        ByteArrayOutputStream tag = new ByteArrayOutputStream();
-        tag.write('I');
-        tag.write('D');
-        tag.write('3');
-        tag.write(0x03); // v2.3 (máxima compatibilidad Android / Windows / carros)
-        tag.write(0x00);
-        tag.write(0x00);
-        writeSynchSafe(tag, body.length);
-        tag.write(body);
-        return tag.toByteArray();
-    }
-
-    private static void writeTextFrame(ByteArrayOutputStream out, String id, String text) throws Exception {
-        ByteArrayOutputStream body = new ByteArrayOutputStream();
-        body.write(0x01); // UTF-16 con BOM (compatible con acentos y ñ)
-        body.write(0xFF);
-        body.write(0xFE);
-        body.write(text.getBytes(StandardCharsets.UTF_16LE));
-        writeRawFrame(out, id, body.toByteArray());
-    }
-
     private static void writeRawFrame(ByteArrayOutputStream out, String id, byte[] body) throws Exception {
         out.write(id.getBytes(StandardCharsets.ISO_8859_1));
         int len = body.length;
@@ -134,24 +301,6 @@ public class Mp3TagEditor {
         out.write(0x00);
         out.write(0x00);
         out.write(body);
-    }
-
-    private static byte[] extractApicFrameBytes(byte[] d, int start, int end, int version) {
-        int pos = start;
-        while (pos + 10 <= end) {
-            if (d[pos] == 0) break;
-            String id = new String(d, pos, 4, StandardCharsets.ISO_8859_1);
-            int size = (version == 4) ? readSynchSafe(d, pos + 4) : readInt32(d, pos + 4);
-            pos += 10;
-            if (size <= 0 || pos + size > end) break;
-            if ("APIC".equals(id)) {
-                byte[] copy = new byte[size];
-                System.arraycopy(d, pos, copy, 0, size);
-                return copy;
-            }
-            pos += size;
-        }
-        return null;
     }
 
     private static int readSynchSafe(byte[] b, int off) {

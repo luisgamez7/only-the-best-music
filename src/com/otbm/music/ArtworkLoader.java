@@ -301,6 +301,38 @@ public class ArtworkLoader {
         return rounded;
     }
 
+    /** Guarda una carátula descargada o elegida en RAM + caché persistente en disco al instante. */
+    public static void saveOverrideCover(Context ctx, Song song, byte[] jpegBytes) {
+        if (ctx == null || song == null || jpegBytes == null || jpegBytes.length == 0) return;
+        try {
+            Bitmap raw = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.length);
+            if (raw == null) return;
+            Bitmap large = cropScaleAndRound(raw, BUCKET_LARGE);
+            Bitmap small = Bitmap.createScaledBitmap(large, BUCKET_SMALL, BUCKET_SMALL, true);
+            String keyL = keyFor(song, BUCKET_LARGE);
+            String keyS = keyFor(song, BUCKET_SMALL);
+            missingSet.remove(keyL);
+            missingSet.remove(keyS);
+            cache.put(keyL, large);
+            cache.put(keyS, small);
+            try (FileOutputStream fos = new FileOutputStream(diskFileFor(ctx, keyL))) {
+                large.compress(Bitmap.CompressFormat.PNG, 100, fos);
+            } catch (Exception ignored) {}
+            try (FileOutputStream fos = new FileOutputStream(diskFileFor(ctx, keyS))) {
+                small.compress(Bitmap.CompressFormat.PNG, 100, fos);
+            } catch (Exception ignored) {}
+        } catch (Throwable ignored) {}
+    }
+
+    /** Comprueba rápidamente si una canción ya tiene portada en RAM o en disco. */
+    public static boolean hasLocalCover(Context ctx, Song song) {
+        if (ctx == null || song == null) return false;
+        String keyL = keyFor(song, BUCKET_LARGE);
+        String keyS = keyFor(song, BUCKET_SMALL);
+        if (cache.get(keyL) != null || cache.get(keyS) != null) return true;
+        return diskFileFor(ctx, keyL).exists() || diskFileFor(ctx, keyS).exists();
+    }
+
     private static Bitmap roundCorners(Bitmap src, float radius) {
         int w = src.getWidth();
         int h = src.getHeight();

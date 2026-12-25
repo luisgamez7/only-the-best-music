@@ -38,6 +38,7 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -755,6 +756,13 @@ public class VideoPlayerActivity extends Activity implements SurfaceHolder.Callb
         t.setPadding(0, 0, 0, dp(10));
         box.addView(t);
 
+        box.addView(makeDlgBtn("🌐  Descargar subtítulos en internet…", 0xFF137333, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                showSubLanguageDialog();
+            }
+        }));
+
         box.addView(makeDlgBtn("📂  Cargar subtítulos (.srt / .ass)…", 0xFF1A73E8, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 dlg.dismiss();
@@ -801,6 +809,133 @@ public class VideoPlayerActivity extends Activity implements SurfaceHolder.Callb
 
         dlg.setContentView(box);
         dlg.show();
+    }
+
+    private void showSubLanguageDialog() {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(18), dp(20), dp(14));
+        box.setBackground(roundRect(0xFF1E242C, 16));
+
+        TextView t = new TextView(this);
+        t.setText("🌐 Elige el idioma del subtítulo");
+        t.setTextColor(Color.WHITE);
+        t.setTextSize(17);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setPadding(0, 0, 0, dp(10));
+        box.addView(t);
+
+        for (int i = 0; i < SubtitleDownloader.LANG_LABELS.length; i++) {
+            final String label = SubtitleDownloader.LANG_LABELS[i];
+            final String code = SubtitleDownloader.LANG_CODES[i];
+            box.addView(makeDlgBtn(label, 0xFF2D3540, new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    dlg.dismiss();
+                    searchOnlineSubtitles(label, code);
+                }
+            }));
+        }
+        dlg.setContentView(box);
+        dlg.show();
+    }
+
+    private void searchOnlineSubtitles(final String langLabel, final String langCode) {
+        Toast.makeText(this, "Buscando subtítulos en " + langLabel + "…", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final List<SubtitleDownloader.SubOption> results = SubtitleDownloader.search(videoTitle, langCode);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (results.isEmpty()) {
+                            Toast.makeText(VideoPlayerActivity.this,
+                                    "No se encontraron subtítulos en " + langLabel + " para «" + videoTitle + "»",
+                                    Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        showSubResultsDialog(langLabel, results);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void showSubResultsDialog(String langLabel, final List<SubtitleDownloader.SubOption> results) {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(18), dp(20), dp(14));
+        box.setBackground(roundRect(0xFF1E242C, 16));
+
+        TextView t = new TextView(this);
+        t.setText("💬 Subtítulos encontrados (" + langLabel + ")");
+        t.setTextColor(Color.WHITE);
+        t.setTextSize(16);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setPadding(0, 0, 0, dp(10));
+        box.addView(t);
+
+        ScrollView sv = new ScrollView(this);
+        LinearLayout inner = new LinearLayout(this);
+        inner.setOrientation(LinearLayout.VERTICAL);
+        for (final SubtitleDownloader.SubOption opt : results) {
+            String lbl = opt.fileName;
+            if (!opt.rating.isEmpty() && !"0.0".equals(opt.rating)) lbl += "  ★" + opt.rating;
+            inner.addView(makeDlgBtn(lbl, 0xFF2D3540, new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    dlg.dismiss();
+                    downloadAndApplySubtitle(opt);
+                }
+            }));
+        }
+        sv.addView(inner);
+        box.addView(sv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(260)));
+
+        dlg.setContentView(box);
+        dlg.show();
+    }
+
+    private void downloadAndApplySubtitle(final SubtitleDownloader.SubOption opt) {
+        Toast.makeText(this, "Descargando subtítulo…", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    String srtText = SubtitleDownloader.downloadAndDecompress(opt);
+                    SubtitleDownloader.saveSubToCache(VideoPlayerActivity.this, videoTitle, srtText);
+                    java.io.ByteArrayInputStream bis = new java.io.ByteArrayInputStream(
+                            srtText.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    final List<SubtitleParser.Cue> parsed = SubtitleParser.parseStream(bis, opt.fileName);
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            if (parsed != null && !parsed.isEmpty()) {
+                                externalSubs = parsed;
+                                Toast.makeText(VideoPlayerActivity.this,
+                                        "¡Subtítulos cargados (" + parsed.size() + " líneas)! ✓",
+                                        Toast.LENGTH_LONG).show();
+                            } else {
+                                Toast.makeText(VideoPlayerActivity.this,
+                                        "El archivo descargado no contenía subtítulos válidos",
+                                        Toast.LENGTH_LONG).show();
+                            }
+                        }
+                    });
+                } catch (final Exception e) {
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            Toast.makeText(VideoPlayerActivity.this,
+                                    "Error descargando subtítulo: " + e.getMessage(),
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    });
+                }
+            }
+        }).start();
     }
 
     private void showVideoOptionsDialog() {
