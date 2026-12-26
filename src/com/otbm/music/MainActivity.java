@@ -82,6 +82,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     private static final int REQ_TRASH_VIDEOS = 310;
     private static final int REQ_PICK_TAG_COVER = 311;
     private static final int REQ_WRITE_TAG_PERM = 312;
+    private static final int REQ_EXPORT_LRC = 315;
 
     private static final int TAB_EXPLORE = 0;
     private static final int TAB_MARKED = 1;
@@ -207,6 +208,16 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     private final Map<Long, String> rawLyricsTextCache = new HashMap<>();
     private final Map<Long, List<SubtitleParser.Cue>> manualSubCache = new HashMap<>();
     private long pendingPickerSongId = -1;
+    // v3.7: Estado del sistema maestro de letras sincronizadas
+    private final java.util.Set<Long> autoTriedLyricsIds = new java.util.HashSet<>();
+    private long autoFetchingLyricsSongId = -1L;
+    private long lastAutoLyricsCheckedSongId = -1L;
+    private boolean lyricsFullscreenMode = false;
+    private String lyricsActiveOrigin = LyricsStore.ORIGIN_MANUAL;
+    private String lyricsActiveMatchInfo = "";
+    private TextView lyricsOffsetValueTv;
+    private TextView lyricsHeaderSubTv;
+    private String pendingExportLrcText = "";
 
     // Referencias del ecualizador gráfico
     private Switch eqSwitch;
@@ -307,6 +318,8 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             exportPlaylistToUri(data.getData());
         } else if (requestCode == REQ_PICK_LRC && resultCode == RESULT_OK && data != null && data.getData() != null) {
             loadExternalLrcFromUri(data.getData(), pendingPickerSongId);
+        } else if (requestCode == REQ_EXPORT_LRC && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            exportLrcToUri(data.getData());
         } else if (requestCode == REQ_PICK_SUB && resultCode == RESULT_OK && data != null && data.getData() != null) {
             loadExternalSubtitleFromUri(data.getData(), pendingPickerSongId);
         } else if (requestCode == REQ_EXPORT_BACKUP && resultCode == RESULT_OK && data != null && data.getData() != null) {
@@ -3876,6 +3889,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         }
         updateCarModeContent(cur, posText, durText);
         updateDjModeContent(cur, pos, dur, posText, durText);
+        maybeAutoFetchLyricsOnPlay(cur);
 
         // Actualiza el tiempo en vivo directamente en la fila de la canción que suena
         if (activePlayingRowTimeTv != null && activePlayingRowSongId == cur.id) {
@@ -4693,7 +4707,73 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         showRoundedDialog(dlg, box);
     }
 
-    // ---- Bloque 4: Letras sincronizadas (.lrc / MP3 ID3v2) y Subtítulos (SRT / ASS) ----
+    // ---- Bloque 4 + v3.7: Sistema maestro de letras sincronizadas (.lrc / MP3 ID3v2 / LRCLIB / Manual / Karaoke) ----
+    private void maybeAutoFetchLyricsOnPlay(final Song song) {
+        if (song == null || song.id <= 0) return;
+        if (song.id == lastAutoLyricsCheckedSongId) return;
+        lastAutoLyricsCheckedSongId = song.id;
+        if (!prefs.isAutoLyricsEnabled()) return;
+        if (song.path == null || song.path.startsWith("http://") || song.path.startsWith("https://")) return;
+        if (autoTriedLyricsIds.contains(song.id) || autoFetchingLyricsSongId == song.id) return;
+
+        // Primero revisa memoria, .lrc local, MP3 incrustado (SYLT/USLT) y caché offline
+        if (manualLyricsCache.containsKey(song.id)) return;
+        final Song snap = song;
+        autoFetchingLyricsSongId = song.id;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    LyricsStore.Resolved local = LyricsStore.resolveLocal(MainActivity.this, snap);
+                    if (local != null && local.result != null && !local.result.lines.isEmpty()) {
+                        manualLyricsCache.put(snap.id, local.result);
+                        rawLyricsTextCache.put(snap.id, local.rawText);
+                        indexLyricsResult(snap.id, local.result);
+                        return;
+                    }
+                    autoTriedLyricsIds.add(snap.id);
+                    final LrclibClient.LrcResponse resp = LrclibClient.fetchForSong(snap);
+                    if (resp == null || resp.bestText().trim().isEmpty()) return;
+                    final String raw = resp.bestText();
+                    final LyricsParser.Result parsed = LyricsParser.parseLrcText(
+                            raw, resp.hasSynced() ? "Automática (LRCLIB)" : "Automática (texto LRCLIB)");
+                    if (parsed == null || parsed.lines.isEmpty()) return;
+
+                    LyricsStore.save(MainActivity.this, snap.id, raw, LyricsStore.ORIGIN_AUTO, resp.matchSummary);
+                    manualLyricsCache.put(snap.id, parsed);
+                    rawLyricsTextCache.put(snap.id, raw);
+                    indexLyricsResult(snap.id, parsed);
+
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            if (isFinishing() || isDestroyed()) return;
+                            if (lyricsDialog != null && lyricsDialog.isShowing() && activeLyricsSongId == snap.id) {
+                                showLyricsDialog(snap);
+                            }
+                            if (djModeDialog != null && djModeDialog.isShowing() && djLoadedSongId == snap.id) {
+                                renderDjLyrics(snap, parsed);
+                            }
+                            String msg = (resp.hasSynced() ? "♪ Letra automática: " : "♪ Letra (sin tiempos): ")
+                                    + (resp.matchSummary.isEmpty() ? snap.title : resp.matchSummary);
+                            Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
+                        }
+                    });
+                } catch (Throwable ignored) {
+                } finally {
+                    if (autoFetchingLyricsSongId == snap.id) autoFetchingLyricsSongId = -1L;
+                }
+            }
+        }).start();
+    }
+
+    private void indexLyricsResult(long songId, LyricsParser.Result res) {
+        if (songId <= 0 || res == null || res.lines == null || res.lines.isEmpty()) return;
+        StringBuilder sb = new StringBuilder();
+        for (LyricsParser.Line l : res.lines) {
+            if (l.text != null && !l.text.trim().isEmpty()) sb.append(l.text.trim()).append('\n');
+        }
+        if (sb.length() > 0) db.saveLyricsIndex(songId, sb.toString(), res.source);
+    }
+
     private void showLyricsDialog(final Song song) {
         if (song == null) return;
         if (lyricsDialog != null && lyricsDialog.isShowing()) {
@@ -4704,40 +4784,58 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         activeLyricLineIdx = -1;
         lyricsLineViews.clear();
 
-        LyricsParser.Result loaded = manualLyricsCache.get(song.id);
-        if (loaded == null) {
-            loaded = LyricsParser.loadForSong(song);
+        LyricsStore.Resolved resolved = LyricsStore.resolveLocal(this, song);
+        LyricsParser.Result loaded;
+        if (resolved != null) {
+            loaded = resolved.result;
+            lyricsActiveOrigin = resolved.origin;
+            lyricsActiveMatchInfo = resolved.matchInfo;
+            manualLyricsCache.put(song.id, loaded);
+            rawLyricsTextCache.put(song.id, resolved.rawText);
+        } else {
+            loaded = manualLyricsCache.get(song.id);
+            lyricsActiveOrigin = LyricsStore.ORIGIN_AUTO;
+            lyricsActiveMatchInfo = "";
         }
         activeLyrics = loaded;
-        if (loaded != null && loaded.lines != null && !loaded.lines.isEmpty() && song.id > 0) {
-            StringBuilder lyrSb = new StringBuilder();
-            for (LyricsParser.Line l : loaded.lines) {
-                if (l.text != null && !l.text.trim().isEmpty()) {
-                    lyrSb.append(l.text.trim()).append('\n');
-                }
-            }
-            if (lyrSb.length() > 0) {
-                db.saveLyricsIndex(song.id, lyrSb.toString(), loaded.source);
-            }
+        if (loaded != null && !loaded.lines.isEmpty()) {
+            indexLyricsResult(song.id, loaded);
         }
 
         final Dialog dlg = new Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar);
         lyricsDialog = dlg;
+        Window lw = dlg.getWindow();
+        if (lw != null) {
+            lw.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            if (Build.VERSION.SDK_INT >= 21) {
+                int bg = lyricsFullscreenMode ? Color.parseColor("#06080D") : cBg;
+                lw.setStatusBarColor(bg);
+                lw.setNavigationBarColor(bg);
+            }
+        }
         dlg.setOnDismissListener(new android.content.DialogInterface.OnDismissListener() {
             @Override
             public void onDismiss(android.content.DialogInterface dialog) {
                 lyricsLineViews.clear();
                 lyricsScrollView = null;
+                lyricsOffsetValueTv = null;
+                lyricsHeaderSubTv = null;
                 activeLyrics = null;
                 activeLyricLineIdx = -1;
             }
         });
 
+        final int bgCol = lyricsFullscreenMode ? Color.parseColor("#06080D") : cBg;
+        final int textCol = lyricsFullscreenMode ? Color.WHITE : cText;
+        final int mutedCol = lyricsFullscreenMode ? Color.parseColor("#7D8A99") : cTextMuted;
+        final int baseSp = prefs.getLyricsFontSizeSp();
+
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(cBg);
-        root.setPadding(dp(18), dp(22), dp(18), dp(18));
+        root.setBackgroundColor(bgCol);
+        root.setPadding(dp(lyricsFullscreenMode ? 14 : 16), dp(lyricsFullscreenMode ? 14 : 18), dp(lyricsFullscreenMode ? 14 : 16), dp(12));
 
+        // Encabezado: cerrar | título + origen/coincidencia | pantalla completa
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
@@ -4746,8 +4844,8 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         closeBtn.setText("↓");
         closeBtn.setTextSize(22);
         closeBtn.setTypeface(null, Typeface.BOLD);
-        closeBtn.setTextColor(cText);
-        closeBtn.setPadding(dp(10), dp(6), dp(14), dp(6));
+        closeBtn.setTextColor(textCol);
+        closeBtn.setPadding(dp(8), dp(4), dp(12), dp(4));
         closeBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { dlg.dismiss(); }
         });
@@ -4757,155 +4855,279 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         hdrTexts.setOrientation(LinearLayout.VERTICAL);
         TextView hdrTitle = new TextView(this);
         hdrTitle.setText(song.title);
-        hdrTitle.setTextSize(16);
+        hdrTitle.setTextSize(15);
         hdrTitle.setTypeface(null, Typeface.BOLD);
-        hdrTitle.setTextColor(cText);
+        hdrTitle.setTextColor(textCol);
         hdrTitle.setSingleLine(true);
         hdrTitle.setEllipsize(TextUtils.TruncateAt.END);
         hdrTexts.addView(hdrTitle);
 
-        TextView hdrSub = new TextView(this);
-        hdrSub.setText(loaded != null
-                ? (loaded.synced ? "Letras sincronizadas · " : "Letra sin tiempos · ") + loaded.source
-                : "Sin letra detectada (.lrc o ID3)");
-        hdrSub.setTextSize(11);
-        hdrSub.setTextColor(loaded != null && loaded.synced ? cGreen : cTextMuted);
-        hdrTexts.addView(hdrSub);
+        lyricsHeaderSubTv = new TextView(this);
+        String originText;
+        if (loaded != null && resolved != null) {
+            originText = "Origen: " + resolved.originLabel();
+            if (!resolved.matchInfo.isEmpty() && LyricsStore.ORIGIN_AUTO.equals(resolved.origin)) {
+                originText += "\n" + resolved.matchInfo;
+            }
+        } else if (loaded != null) {
+            originText = (loaded.synced ? "Sincronizada · " : "Texto · ") + loaded.source;
+        } else {
+            originText = "Sin letra todavía · Se busca sola en LRCLIB o cárgala abajo";
+        }
+        lyricsHeaderSubTv.setText(originText);
+        lyricsHeaderSubTv.setTextSize(11);
+        lyricsHeaderSubTv.setTextColor(loaded != null && loaded.synced ? cGreen : mutedCol);
+        hdrTexts.addView(lyricsHeaderSubTv);
         top.addView(hdrTexts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView fsBtn = new TextView(this);
+        fsBtn.setText(lyricsFullscreenMode ? "✕ Normal" : "⛶ Completa");
+        fsBtn.setTextSize(11);
+        fsBtn.setTypeface(null, Typeface.BOLD);
+        fsBtn.setTextColor(Color.WHITE);
+        fsBtn.setPadding(dp(10), dp(7), dp(10), dp(7));
+        fsBtn.setBackground(roundRect(lyricsFullscreenMode ? cPrimary : Color.parseColor("#1D2634"), 12, 0, 0));
+        fsBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                lyricsFullscreenMode = !lyricsFullscreenMode;
+                showLyricsDialog(song);
+            }
+        });
+        top.addView(fsBtn);
         root.addView(top);
 
-        // Botones para cargar .lrc o subtítulos .srt / .ass manualmente
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(
+        // Barra compacta de AJUSTE FINO DE SINCRONÍA (-100 | -10 | 0 ms | +10 | +100) + tamaño A-/A+
+        LinearLayout syncRow = new LinearLayout(this);
+        syncRow.setOrientation(LinearLayout.HORIZONTAL);
+        syncRow.setGravity(Gravity.CENTER_VERTICAL);
+        syncRow.setPadding(dp(6), dp(6), dp(6), dp(6));
+        syncRow.setBackground(roundRect(lyricsFullscreenMode ? Color.parseColor("#111620") : cSurface, 12,
+                lyricsFullscreenMode ? Color.parseColor("#222B3A") : cBorder, Math.max(1, dp(0.6f))));
+        LinearLayout.LayoutParams srLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        aLp.topMargin = dp(12);
-        aLp.bottomMargin = dp(10);
+        srLp.topMargin = dp(8);
+        srLp.bottomMargin = dp(6);
 
-        TextView pickLrcBtn = new TextView(this);
-        pickLrcBtn.setText("📂 Cargar .lrc");
-        pickLrcBtn.setGravity(Gravity.CENTER);
-        pickLrcBtn.setTextSize(12);
-        pickLrcBtn.setTypeface(null, Typeface.BOLD);
-        pickLrcBtn.setTextColor(cPrimary);
-        pickLrcBtn.setPadding(dp(10), dp(10), dp(10), dp(10));
-        pickLrcBtn.setBackground(roundRect(cPrimarySoft, 14, 0, 0));
-        pickLrcBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                pendingPickerSongId = song.id;
-                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                intent.addCategory(Intent.CATEGORY_OPENABLE);
-                intent.setType("*/*");
-                try {
-                    startActivityForResult(intent, REQ_PICK_LRC);
-                } catch (Exception e) {
-                    Toast.makeText(MainActivity.this, "No se pudo abrir el selector", Toast.LENGTH_SHORT).show();
-                }
+        final int[] deltas = new int[]{-100, -10, 0, 10, 100};
+        final String[] dLabels = new String[]{"−100", "−10", "0 ms", "+10", "+100"};
+        for (int i = 0; i < deltas.length; i++) {
+            final int delta = deltas[i];
+            TextView b = new TextView(this);
+            b.setGravity(Gravity.CENTER);
+            b.setTextSize(11);
+            b.setTypeface(null, Typeface.BOLD);
+            b.setPadding(dp(4), dp(7), dp(4), dp(7));
+            if (delta == 0) {
+                lyricsOffsetValueTv = b;
+                updateLyricsOffsetLabel(song.id);
+                b.setTextColor(cGreen);
+                b.setBackground(roundRect(lyricsFullscreenMode ? Color.parseColor("#14281E") : cGreenSoft, 10, 0, 0));
+            } else {
+                b.setText(dLabels[i]);
+                b.setTextColor(textCol);
+                b.setBackground(roundRect(lyricsFullscreenMode ? Color.parseColor("#1B2330") : cSurfaceAlt, 10, 0, 0));
             }
-        });
-        actions.addView(pickLrcBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView pickSubBtn = new TextView(this);
-        pickSubBtn.setText("💬 Subtítulos SRT/ASS");
-        pickSubBtn.setGravity(Gravity.CENTER);
-        pickSubBtn.setTextSize(12);
-        pickSubBtn.setTypeface(null, Typeface.BOLD);
-        pickSubBtn.setTextColor(cGreen);
-        pickSubBtn.setPadding(dp(10), dp(10), dp(10), dp(10));
-        pickSubBtn.setBackground(roundRect(cGreenSoft, 14, 0, 0));
-        LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        sbLp.leftMargin = dp(8);
-        pickSubBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                showSubtitlesPreviewDialog(song);
-            }
-        });
-        actions.addView(pickSubBtn, sbLp);
-        root.addView(actions, aLp);
-
-        // v3.3 (Bloque 3): Descargar de LRCLIB + incrustar/quitar dentro del MP3
-        LinearLayout lrcActions2 = new LinearLayout(this);
-        lrcActions2.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams a2Lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        a2Lp.bottomMargin = dp(10);
-
-        TextView lrclibBtn = new TextView(this);
-        lrclibBtn.setText("🌐 Buscar en LRCLIB");
-        lrclibBtn.setGravity(Gravity.CENTER);
-        lrclibBtn.setTextSize(12);
-        lrclibBtn.setTypeface(null, Typeface.BOLD);
-        lrclibBtn.setTextColor(Color.WHITE);
-        lrclibBtn.setPadding(dp(8), dp(10), dp(8), dp(10));
-        lrclibBtn.setBackground(roundRect(cPrimary, 14, 0, 0));
-        lrclibBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                fetchLyricsFromLrclib(song);
-            }
-        });
-        lrcActions2.addView(lrclibBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f));
-
-        final boolean isMp3 = song.path != null && song.path.toLowerCase(Locale.ROOT).endsWith(".mp3");
-        if (isMp3 && loaded != null && !loaded.lines.isEmpty()) {
-            final LyricsParser.Result fLoaded = loaded;
-            TextView embedBtn = new TextView(this);
-            embedBtn.setText("💾 Incrustar");
-            embedBtn.setGravity(Gravity.CENTER);
-            embedBtn.setTextSize(12);
-            embedBtn.setTypeface(null, Typeface.BOLD);
-            embedBtn.setTextColor(cGreen);
-            embedBtn.setPadding(dp(8), dp(10), dp(8), dp(10));
-            embedBtn.setBackground(roundRect(cGreenSoft, 14, 0, 0));
-            LinearLayout.LayoutParams ebLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            ebLp.leftMargin = dp(6);
-            embedBtn.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    embedLyricsInMp3(song, fLoaded);
+            b.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    int next = (delta == 0) ? 0 : prefs.getLyricsOffsetMs(song.id) + delta;
+                    prefs.setLyricsOffsetMs(song.id, next);
+                    updateLyricsOffsetLabel(song.id);
+                    if (musicService != null && musicService.getCurrentSong() != null
+                            && musicService.getCurrentSong().id == song.id) {
+                        activeLyricLineIdx = -1;
+                        updateLiveLyricsHighlight(musicService.getCurrentPosition(), song.id);
+                    }
                 }
             });
-            lrcActions2.addView(embedBtn, ebLp);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, delta == 0 ? 1.35f : 1f);
+            if (i < deltas.length - 1) blp.rightMargin = dp(4);
+            syncRow.addView(b, blp);
         }
+        root.addView(syncRow, srLp);
 
-        if (isMp3) {
-            TextView remBtn = new TextView(this);
-            remBtn.setText("🗑 Quitar");
-            remBtn.setGravity(Gravity.CENTER);
-            remBtn.setTextSize(12);
-            remBtn.setTypeface(null, Typeface.BOLD);
-            remBtn.setTextColor(Color.parseColor("#D93025"));
-            remBtn.setPadding(dp(8), dp(10), dp(8), dp(10));
-            remBtn.setBackground(roundRect(cSurfaceAlt, 14, cBorder, Math.max(1, dp(0.75f))));
-            LinearLayout.LayoutParams rbLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            rbLp.leftMargin = dp(6);
-            remBtn.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    removeLyricsFromMp3(song);
+        // En modo pantalla completa ocultamos botones secundarios para leer de lejos sin distracciones
+        if (!lyricsFullscreenMode) {
+            // Fila tamaño de letra + auto-búsqueda
+            LinearLayout prefRow = new LinearLayout(this);
+            prefRow.setOrientation(LinearLayout.HORIZONTAL);
+            prefRow.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams prLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            prLp.bottomMargin = dp(6);
+
+            TextView aMinus = makeSmallPill("A−", cSurfaceAlt, cText);
+            aMinus.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    prefs.setLyricsFontSizeSp(prefs.getLyricsFontSizeSp() - 2);
+                    showLyricsDialog(song);
                 }
             });
-            lrcActions2.addView(remBtn, rbLp);
-        }
-        root.addView(lrcActions2, a2Lp);
+            prefRow.addView(aMinus, makePillLp(0.75f, dp(6)));
 
+            TextView aPlus = makeSmallPill("A+ (" + baseSp + ")", cSurfaceAlt, cText);
+            aPlus.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    prefs.setLyricsFontSizeSp(prefs.getLyricsFontSizeSp() + 2);
+                    showLyricsDialog(song);
+                }
+            });
+            prefRow.addView(aPlus, makePillLp(1f, dp(6)));
+
+            final boolean autoOn = prefs.isAutoLyricsEnabled();
+            TextView autoBtn = makeSmallPill(autoOn ? "Auto LRCLIB: ON" : "Auto LRCLIB: OFF",
+                    autoOn ? cGreenSoft : cSurfaceAlt, autoOn ? cGreen : cTextMuted);
+            autoBtn.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    prefs.setAutoLyricsEnabled(!prefs.isAutoLyricsEnabled());
+                    showLyricsDialog(song);
+                }
+            });
+            prefRow.addView(autoBtn, makePillLp(1.4f, 0));
+            root.addView(prefRow, prLp);
+
+            // Fila 1 de acciones: Cargar .lrc | Exportar .lrc | Subtítulos SRT/ASS
+            LinearLayout actions = new LinearLayout(this);
+            actions.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            aLp.bottomMargin = dp(6);
+
+            TextView pickLrcBtn = makeSmallPill("📂 Cargar .lrc", cPrimarySoft, cPrimary);
+            pickLrcBtn.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    pendingPickerSongId = song.id;
+                    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType("*/*");
+                    try {
+                        startActivityForResult(intent, REQ_PICK_LRC);
+                    } catch (Exception e) {
+                        Toast.makeText(MainActivity.this, "No se pudo abrir el selector", Toast.LENGTH_SHORT).show();
+                    }
+                }
+            });
+            actions.addView(pickLrcBtn, makePillLp(1f, dp(5)));
+
+            final LyricsParser.Result fLoadedExp = loaded;
+            TextView expLrcBtn = makeSmallPill("📤 Exportar .lrc", cSurfaceAlt, cText);
+            expLrcBtn.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (fLoadedExp == null || fLoadedExp.lines.isEmpty()) {
+                        Toast.makeText(MainActivity.this, "No hay letra para exportar todavía", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    launchExportLrc(song, fLoadedExp);
+                }
+            });
+            actions.addView(expLrcBtn, makePillLp(1f, dp(5)));
+
+            TextView pickSubBtn = makeSmallPill("💬 SRT/ASS", cGreenSoft, cGreen);
+            pickSubBtn.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { showSubtitlesPreviewDialog(song); }
+            });
+            actions.addView(pickSubBtn, makePillLp(0.9f, 0));
+            root.addView(actions, aLp);
+
+            // Fila 2 de acciones: LRCLIB | Pegar y sincronizar | Editar líneas
+            LinearLayout lrcActions2 = new LinearLayout(this);
+            lrcActions2.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams a2Lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            a2Lp.bottomMargin = dp(6);
+
+            TextView lrclibBtn = makeSmallPill("🌐 LRCLIB", cPrimary, Color.WHITE);
+            lrclibBtn.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { fetchLyricsFromLrclib(song); }
+            });
+            lrcActions2.addView(lrclibBtn, makePillLp(0.9f, dp(5)));
+
+            final LyricsParser.Result fLoadedMan = loaded;
+            TextView pasteBtn = makeSmallPill("✍ Pegar y sinc.", cGreenSoft, cGreen);
+            pasteBtn.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { showManualLyricSyncWizard(song, fLoadedMan); }
+            });
+            lrcActions2.addView(pasteBtn, makePillLp(1.25f, dp(5)));
+
+            TextView editBtn = makeSmallPill("✎ Editar líneas", cSurfaceAlt, cText);
+            editBtn.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (fLoadedMan == null || fLoadedMan.lines.isEmpty()) {
+                        showManualLyricSyncWizard(song, null);
+                    } else {
+                        showEditLyricsLinesDialog(song, fLoadedMan);
+                    }
+                }
+            });
+            lrcActions2.addView(editBtn, makePillLp(1.1f, 0));
+            root.addView(lrcActions2, a2Lp);
+
+            // Fila 3 (MP3): Incrustar con vista previa | Quitar del MP3
+            final boolean isMp3 = song.path != null && song.path.toLowerCase(Locale.ROOT).endsWith(".mp3");
+            if (isMp3) {
+                LinearLayout lrcActions3 = new LinearLayout(this);
+                lrcActions3.setOrientation(LinearLayout.HORIZONTAL);
+                LinearLayout.LayoutParams a3Lp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                a3Lp.bottomMargin = dp(8);
+
+                if (loaded != null && !loaded.lines.isEmpty()) {
+                    final LyricsParser.Result fLoaded = loaded;
+                    TextView embedBtn = makeSmallPill("💾 Incrustar en MP3 (vista previa)", cGreenSoft, cGreen);
+                    embedBtn.setOnClickListener(new View.OnClickListener() {
+                        @Override public void onClick(View v) { embedLyricsInMp3(song, fLoaded); }
+                    });
+                    lrcActions3.addView(embedBtn, makePillLp(1.6f, dp(6)));
+                }
+                TextView remBtn = makeSmallPill("🗑 Quitar del MP3", cSurfaceAlt, Color.parseColor("#D93025"));
+                remBtn.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { removeLyricsFromMp3(song); }
+                });
+                lrcActions3.addView(remBtn, makePillLp(1f, 0));
+                root.addView(lrcActions3, a3Lp);
+            }
+        } else {
+            // En pantalla completa: mini barra A− / A+ discreta
+            LinearLayout fsSizeRow = new LinearLayout(this);
+            fsSizeRow.setOrientation(LinearLayout.HORIZONTAL);
+            fsSizeRow.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams fslp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            fslp.bottomMargin = dp(6);
+            TextView aMin = makeSmallPill("A−", Color.parseColor("#141923"), Color.WHITE);
+            aMin.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    prefs.setLyricsFontSizeSp(prefs.getLyricsFontSizeSp() - 2);
+                    showLyricsDialog(song);
+                }
+            });
+            fsSizeRow.addView(aMin, makePillLp(1f, dp(8)));
+            TextView aPls = makeSmallPill("A+ (" + baseSp + " sp)", Color.parseColor("#141923"), Color.WHITE);
+            aPls.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    prefs.setLyricsFontSizeSp(prefs.getLyricsFontSizeSp() + 2);
+                    showLyricsDialog(song);
+                }
+            });
+            fsSizeRow.addView(aPls, makePillLp(1f, 0));
+            root.addView(fsSizeRow, fslp);
+        }
+
+        // Lista desplazable de líneas
         lyricsScrollView = new ScrollView(this);
         LinearLayout linesCol = new LinearLayout(this);
         linesCol.setOrientation(LinearLayout.VERTICAL);
-        linesCol.setPadding(dp(6), dp(12), dp(6), dp(60));
+        linesCol.setPadding(dp(4), dp(14), dp(4), dp(90));
 
         if (loaded == null || loaded.lines.isEmpty()) {
             TextView empty = new TextView(this);
-            empty.setText("No se encontró una letra incrustada ni un archivo .lrc junto a esta canción.\n\n"
-                    + "Para verla sincronizada:\n"
-                    + "• Coloca un archivo con el mismo nombre (.lrc) en la misma carpeta, o\n"
-                    + "• Pulsa «📂 Cargar .lrc» arriba.\n\n"
-                    + "Cuando esté cargada, la línea que suena se iluminará sola y podrás tocar cualquier línea para saltar a ese segundo.");
+            empty.setText("Todavía no hay letra cargada para esta canción.\n\n"
+                    + "Opciones rápidas:\n"
+                    + "• Deja que «Auto LRCLIB: ON» la busque sola al sonar.\n"
+                    + "• Toca «🌐 LRCLIB» para buscarla ahora mismo.\n"
+                    + "• Toca «✍ Pegar y sinc.» para pegarla y marcar tiempos con el dedo.\n"
+                    + "• Toca «📂 Cargar .lrc» o pon un .lrc con el mismo nombre en su carpeta.");
             empty.setTextSize(14);
-            empty.setTextColor(cTextMuted);
+            empty.setTextColor(mutedCol);
             empty.setLineSpacing(dp(4), 1f);
             empty.setPadding(dp(12), dp(24), dp(12), dp(16));
             linesCol.addView(empty);
@@ -4913,25 +5135,25 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             for (int i = 0; i < loaded.lines.size(); i++) {
                 final LyricsParser.Line line = loaded.lines.get(i);
                 TextView tv = new TextView(this);
-                if (loaded.synced && line.timeMs >= 0) {
+                if (!lyricsFullscreenMode && loaded.synced && line.timeMs >= 0) {
                     tv.setText(line.text + "\n" + formatMs(line.timeMs));
                 } else {
                     tv.setText(line.text);
                 }
-                tv.setTextSize(17);
-                tv.setTextColor(cTextMuted);
-                tv.setPadding(dp(14), dp(10), dp(14), dp(10));
+                tv.setTextSize(baseSp);
+                tv.setTextColor(mutedCol);
+                tv.setPadding(dp(14), dp(9), dp(14), dp(9));
                 tv.setGravity(Gravity.CENTER_HORIZONTAL);
                 LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 lLp.bottomMargin = dp(4);
                 if (loaded.synced && line.timeMs >= 0) {
                     tv.setOnClickListener(new View.OnClickListener() {
-                        @Override
-                        public void onClick(View v) {
+                        @Override public void onClick(View v) {
                             if (musicService != null && musicService.getCurrentSong() != null
                                     && musicService.getCurrentSong().id == song.id) {
-                                long target = Math.max(0L, line.timeMs - prefs.getAudioDelayMs());
+                                int off = prefs.getLyricsOffsetMs(song.id);
+                                long target = Math.max(0L, line.timeMs - off);
                                 musicService.seekTo((int) target);
                                 updatePlayerProgress();
                             } else {
@@ -4957,46 +5179,651 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         }
     }
 
+    private TextView makeSmallPill(String text, int bg, int fg) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setGravity(Gravity.CENTER);
+        tv.setTextSize(11);
+        tv.setTypeface(null, Typeface.BOLD);
+        tv.setTextColor(fg);
+        tv.setPadding(dp(8), dp(8), dp(8), dp(8));
+        tv.setBackground(roundRect(bg, 12, 0, 0));
+        return tv;
+    }
+
+    private LinearLayout.LayoutParams makePillLp(float weight, int rightMarginPx) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight);
+        lp.rightMargin = rightMarginPx;
+        return lp;
+    }
+
+    private void updateLyricsOffsetLabel(long songId) {
+        if (lyricsOffsetValueTv == null) return;
+        int off = prefs.getLyricsOffsetMs(songId);
+        if (off == 0) lyricsOffsetValueTv.setText("0 ms");
+        else if (off > 0) lyricsOffsetValueTv.setText("+" + off + " ms");
+        else lyricsOffsetValueTv.setText(off + " ms");
+    }
+
     private void updateLiveLyricsHighlight(int posMs, long playingSongId) {
         if (activeLyrics == null || !activeLyrics.synced || playingSongId != activeLyricsSongId) return;
         if (lyricsLineViews.isEmpty()) return;
-        long adjusted = Math.max(0L, posMs + prefs.getAudioDelayMs());
-        int idx = LyricsParser.findActiveLineIndex(activeLyrics.lines, adjusted);
-        if (idx == activeLyricLineIdx) return;
 
-        if (activeLyricLineIdx >= 0 && activeLyricLineIdx < lyricsLineViews.size()) {
-            TextView prev = lyricsLineViews.get(activeLyricLineIdx);
-            prev.setTextColor(cTextMuted);
-            prev.setTypeface(null, Typeface.NORMAL);
-            prev.setTextSize(17);
-            prev.setBackground(null);
-        }
-        activeLyricLineIdx = idx;
-        if (idx >= 0 && idx < lyricsLineViews.size()) {
-            final TextView cur = lyricsLineViews.get(idx);
-            cur.setTextColor(cGreen);
-            cur.setTypeface(null, Typeface.BOLD);
-            cur.setTextSize(19);
-            cur.setBackground(roundRect(cGreenSoft, 14, 0, 0));
-            if (lyricsScrollView != null) {
-                lyricsScrollView.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (lyricsScrollView != null) {
-                            int targetY = Math.max(0, cur.getTop() - lyricsScrollView.getHeight() / 3);
-                            lyricsScrollView.smoothScrollTo(0, targetY);
+        int perSongOffset = prefs.getLyricsOffsetMs(playingSongId);
+        long adjusted = Math.max(0L, posMs + perSongOffset);
+        int idx = LyricsParser.findActiveLineIndex(activeLyrics.lines, adjusted);
+        int baseSp = prefs.getLyricsFontSizeSp();
+        int mutedCol = lyricsFullscreenMode ? Color.parseColor("#7D8A99") : cTextMuted;
+        int hiBg = lyricsFullscreenMode ? Color.parseColor("#13261C") : cGreenSoft;
+
+        if (idx != activeLyricLineIdx) {
+            if (activeLyricLineIdx >= 0 && activeLyricLineIdx < lyricsLineViews.size()) {
+                TextView prev = lyricsLineViews.get(activeLyricLineIdx);
+                LyricsParser.Line pl = activeLyrics.lines.get(activeLyricLineIdx);
+                prev.setText((!lyricsFullscreenMode && pl.timeMs >= 0) ? pl.text + "\n" + formatMs(pl.timeMs) : pl.text);
+                prev.setTextColor(mutedCol);
+                prev.setTypeface(null, Typeface.NORMAL);
+                prev.setTextSize(baseSp);
+                prev.setBackground(null);
+            }
+            activeLyricLineIdx = idx;
+            if (idx >= 0 && idx < lyricsLineViews.size()) {
+                final TextView cur = lyricsLineViews.get(idx);
+                cur.setTextColor(cGreen);
+                cur.setTypeface(null, Typeface.BOLD);
+                cur.setTextSize(baseSp + 3);
+                cur.setBackground(roundRect(hiBg, 14, 0, 0));
+                if (lyricsScrollView != null) {
+                    lyricsScrollView.post(new Runnable() {
+                        @Override public void run() {
+                            if (lyricsScrollView != null) {
+                                int targetY = Math.max(0, cur.getTop() - lyricsScrollView.getHeight() / 3);
+                                lyricsScrollView.smoothScrollTo(0, targetY);
+                            }
                         }
-                    }
-                });
+                    });
+                }
+            }
+        }
+
+        // Karaoke palabra por palabra en vivo (cuando la línea trae tiempos <mm:ss.cc>)
+        if (idx >= 0 && idx < activeLyrics.lines.size() && idx < lyricsLineViews.size()) {
+            LyricsParser.Line curLine = activeLyrics.lines.get(idx);
+            if (curLine.words != null && !curLine.words.isEmpty()) {
+                TextView cur = lyricsLineViews.get(idx);
+                applyKaraokeSpan(cur, curLine, adjusted, !lyricsFullscreenMode && curLine.timeMs >= 0,
+                        Color.parseColor("#81C995"), Color.WHITE, Color.parseColor("#6E7B8B"));
             }
         }
     }
 
+    private void applyKaraokeSpan(TextView tv, LyricsParser.Line line, long adjustedMs,
+                                  boolean includeTimeFooter, int sungCol, int activeWordCol, int pendingCol) {
+        String full = includeTimeFooter ? (line.text + "\n" + formatMs(line.timeMs)) : line.text;
+        android.text.SpannableString ss = new android.text.SpannableString(full);
+        int textLen = line.text.length();
+        // Color base pendiente
+        ss.setSpan(new android.text.style.ForegroundColorSpan(pendingCol), 0, textLen, 0);
+        int activeIdx = -1;
+        for (int i = 0; i < line.words.size(); i++) {
+            if (line.words.get(i).timeMs <= adjustedMs) activeIdx = i;
+            else break;
+        }
+        for (int i = 0; i < line.words.size(); i++) {
+            LyricsParser.WordTiming w = line.words.get(i);
+            int s = Math.max(0, Math.min(textLen, w.startChar));
+            int e = Math.max(s, Math.min(textLen, w.endChar));
+            if (s >= e) continue;
+            if (i < activeIdx) {
+                ss.setSpan(new android.text.style.ForegroundColorSpan(sungCol), s, e, 0);
+            } else if (i == activeIdx) {
+                ss.setSpan(new android.text.style.ForegroundColorSpan(activeWordCol), s, e, 0);
+                ss.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), s, e, 0);
+            }
+        }
+        if (includeTimeFooter && full.length() > textLen) {
+            ss.setSpan(new android.text.style.ForegroundColorSpan(Color.parseColor("#7D8A99")), textLen, full.length(), 0);
+        }
+        tv.setText(ss);
+    }
+
+    private void launchExportLrc(Song song, LyricsParser.Result loaded) {
+        int off = prefs.getLyricsOffsetMs(song.id);
+        pendingExportLrcText = LyricsParser.toLrcText(loaded, off);
+        String base = song.title.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
+        if (base.isEmpty()) base = "letra";
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("text/plain");
+        intent.putExtra(Intent.EXTRA_TITLE, base + ".lrc");
+        try {
+            startActivityForResult(intent, REQ_EXPORT_LRC);
+        } catch (Exception e) {
+            Toast.makeText(this, "No se pudo abrir el guardador de archivos", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void exportLrcToUri(Uri uri) {
+        if (pendingExportLrcText == null || pendingExportLrcText.isEmpty()) return;
+        try (java.io.OutputStream os = getContentResolver().openOutputStream(uri)) {
+            if (os != null) {
+                os.write(pendingExportLrcText.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                os.flush();
+                Toast.makeText(this, "Archivo .lrc exportado ✓", Toast.LENGTH_LONG).show();
+            }
+        } catch (Exception e) {
+            Toast.makeText(this, "No se pudo exportar el archivo .lrc", Toast.LENGTH_SHORT).show();
+        } finally {
+            pendingExportLrcText = "";
+        }
+    }
+
+    private void showManualLyricSyncWizard(final Song song, final LyricsParser.Result existing) {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(18), dp(18), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView t = new TextView(this);
+        t.setText("✍ Pegar y sincronizar letra");
+        t.setTextSize(17);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(cText);
+        box.addView(t);
+
+        TextView sub = new TextView(this);
+        sub.setText("Paso 1: Pega o escribe una línea por verso. Luego tocarás un botón al ritmo de la canción.");
+        sub.setTextSize(12);
+        sub.setTextColor(cTextMuted);
+        sub.setPadding(0, dp(3), 0, dp(10));
+        box.addView(sub);
+
+        final EditText et = new EditText(this);
+        et.setHint("Pega aquí la letra de «" + song.title + "»…\nCada salto de línea será un verso.");
+        et.setTextSize(13);
+        et.setTextColor(cText);
+        et.setHintTextColor(cTextMuted);
+        et.setGravity(Gravity.TOP | Gravity.START);
+        et.setMinLines(8);
+        et.setMaxLines(12);
+        et.setPadding(dp(12), dp(10), dp(12), dp(10));
+        et.setBackground(roundRect(cBg, 12, cBorder, Math.max(1, dp(0.75f))));
+        if (existing != null && !existing.lines.isEmpty()) {
+            StringBuilder pre = new StringBuilder();
+            for (LyricsParser.Line l : existing.lines) {
+                if (l.text != null && !l.text.trim().isEmpty()) pre.append(l.text.trim()).append('\n');
+            }
+            et.setText(pre.toString().trim());
+        }
+        int maxH = Math.min((int) (getResources().getDisplayMetrics().heightPixels * 0.42f), dp(280));
+        box.addView(et, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxH));
+
+        LinearLayout btns = new LinearLayout(this);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bLp.topMargin = dp(10);
+
+        TextView savePlain = makeSmallPill("Guardar sin tiempos", cSurfaceAlt, cText);
+        savePlain.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                String txt = et.getText() != null ? et.getText().toString().trim() : "";
+                if (txt.isEmpty()) {
+                    Toast.makeText(MainActivity.this, "Pega primero la letra", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                LyricsParser.Result res = LyricsParser.parseLrcText(txt, "Manual");
+                if (res != null && !res.lines.isEmpty()) {
+                    LyricsStore.save(MainActivity.this, song.id, txt, LyricsStore.ORIGIN_MANUAL, "Pegada a mano");
+                    manualLyricsCache.put(song.id, res);
+                    rawLyricsTextCache.put(song.id, txt);
+                    indexLyricsResult(song.id, res);
+                    dlg.dismiss();
+                    showLyricsDialog(song);
+                    Toast.makeText(MainActivity.this, "Letra manual guardada ✓", Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+        btns.addView(savePlain, makePillLp(1f, dp(8)));
+
+        TextView startTap = makeSmallPill("▶ Sincronizar tocando", cPrimary, Color.WHITE);
+        startTap.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                String txt = et.getText() != null ? et.getText().toString() : "";
+                List<String> lines = new ArrayList<>();
+                for (String raw : txt.replace("\r\n", "\n").replace("\r", "\n").split("\n")) {
+                    String s = raw.trim();
+                    if (!s.isEmpty()) lines.add(s);
+                }
+                if (lines.isEmpty()) {
+                    Toast.makeText(MainActivity.this, "Escribe al menos una línea", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                dlg.dismiss();
+                openTapSyncDialog(song, lines);
+            }
+        });
+        btns.addView(startTap, makePillLp(1.25f, 0));
+        box.addView(btns, bLp);
+
+        TextView cancel = new TextView(this);
+        cancel.setText("Cancelar");
+        cancel.setGravity(Gravity.CENTER);
+        cancel.setTextSize(13);
+        cancel.setTextColor(cTextMuted);
+        cancel.setPadding(dp(8), dp(10), dp(8), dp(2));
+        cancel.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); }
+        });
+        box.addView(cancel);
+
+        showRoundedDialog(dlg, box);
+    }
+
+    private void openTapSyncDialog(final Song song, final List<String> lines) {
+        if (musicService == null) {
+            Toast.makeText(this, "Reproduce la canción primero", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        // Si no está sonando esta canción, la arrancamos desde 0:00
+        if (musicService.getCurrentSong() == null || musicService.getCurrentSong().id != song.id) {
+            List<Song> one = new ArrayList<>();
+            one.add(song);
+            musicService.playQueue(one, 0);
+        } else {
+            musicService.seekTo(0);
+            if (!musicService.isPlaying()) musicService.togglePlayPause();
+        }
+
+        final long[] stampedMs = new long[lines.size()];
+        java.util.Arrays.fill(stampedMs, -1L);
+        final int[] curIdx = new int[]{0};
+
+        final Dialog dlg = new Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar);
+        Window w = dlg.getWindow();
+        if (w != null) w.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.parseColor("#090C12"));
+        root.setPadding(dp(18), dp(22), dp(18), dp(20));
+
+        TextView hdr = new TextView(this);
+        hdr.setText("Sincronización manual · " + song.title);
+        hdr.setTextSize(14);
+        hdr.setTypeface(null, Typeface.BOLD);
+        hdr.setTextColor(Color.parseColor("#81C995"));
+        hdr.setSingleLine(true);
+        hdr.setEllipsize(TextUtils.TruncateAt.END);
+        root.addView(hdr);
+
+        final TextView progressTv = new TextView(this);
+        progressTv.setTextSize(13);
+        progressTv.setTextColor(Color.parseColor("#9BA7B4"));
+        progressTv.setPadding(0, dp(6), 0, dp(22));
+        root.addView(progressTv);
+
+        final TextView prevTv = new TextView(this);
+        prevTv.setTextSize(15);
+        prevTv.setTextColor(Color.parseColor("#6E7B8B"));
+        prevTv.setGravity(Gravity.CENTER);
+        prevTv.setPadding(dp(8), dp(10), dp(8), dp(10));
+        root.addView(prevTv);
+
+        final TextView currTv = new TextView(this);
+        currTv.setTextSize(23);
+        currTv.setTypeface(null, Typeface.BOLD);
+        currTv.setTextColor(Color.WHITE);
+        currTv.setGravity(Gravity.CENTER);
+        currTv.setPadding(dp(14), dp(22), dp(14), dp(22));
+        currTv.setBackground(roundRect(Color.parseColor("#13261C"), 18, Color.parseColor("#2E5E42"), Math.max(1, dp(1))));
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        cLp.topMargin = dp(10);
+        cLp.bottomMargin = dp(10);
+        root.addView(currTv, cLp);
+
+        final TextView nextTv = new TextView(this);
+        nextTv.setTextSize(15);
+        nextTv.setTextColor(Color.parseColor("#9BA7B4"));
+        nextTv.setGravity(Gravity.CENTER);
+        nextTv.setPadding(dp(8), dp(10), dp(8), dp(22));
+        root.addView(nextTv);
+
+        final Runnable refreshView = new Runnable() {
+            @Override public void run() {
+                int i = curIdx[0];
+                int pos = musicService != null ? Math.max(0, musicService.getCurrentPosition()) : 0;
+                progressTv.setText("Línea " + Math.min(i + 1, lines.size()) + " de " + lines.size()
+                        + "  ·  Tiempo actual: " + formatMs(pos));
+                prevTv.setText(i > 0 ? "✓ " + lines.get(i - 1)
+                        + (stampedMs[i - 1] >= 0 ? " (" + formatMs(stampedMs[i - 1]) + ")" : "") : "");
+                if (i < lines.size()) {
+                    currTv.setText(lines.get(i));
+                } else {
+                    currTv.setText("¡Todas las líneas marcadas!\nToca «💾 Guardar» abajo.");
+                }
+                nextTv.setText(i + 1 < lines.size() ? "Siguiente: " + lines.get(i + 1) : "");
+            }
+        };
+        refreshView.run();
+
+        // Botón gigante para marcar el segundo exacto de entrada de cada línea
+        TextView tapBtn = new TextView(this);
+        tapBtn.setText("⏺  MARCAR LÍNEA AQUÍ");
+        tapBtn.setTextSize(20);
+        tapBtn.setTypeface(null, Typeface.BOLD);
+        tapBtn.setTextColor(Color.WHITE);
+        tapBtn.setGravity(Gravity.CENTER);
+        tapBtn.setBackground(roundRect(Color.parseColor("#1A73E8"), 20, 0, 0));
+        tapBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (curIdx[0] >= lines.size()) return;
+                long nowPos = musicService != null ? Math.max(0L, musicService.getCurrentPosition()) : 0L;
+                stampedMs[curIdx[0]] = nowPos;
+                curIdx[0]++;
+                refreshView.run();
+            }
+        });
+        root.addView(tapBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(88)));
+
+        LinearLayout botRow = new LinearLayout(this);
+        botRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        brLp.topMargin = dp(12);
+
+        TextView undoBtn = makeSmallPill("⏪ Rehacer", Color.parseColor("#1B2330"), Color.WHITE);
+        undoBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (curIdx[0] > 0) {
+                    curIdx[0]--;
+                    long rewind = stampedMs[curIdx[0]] > 1500 ? stampedMs[curIdx[0]] - 1500 : 0;
+                    if (musicService != null) musicService.seekTo((int) rewind);
+                    refreshView.run();
+                }
+            }
+        });
+        botRow.addView(undoBtn, makePillLp(1f, dp(6)));
+
+        TextView ppBtn = makeSmallPill("⏯ Pausa/Seguir", Color.parseColor("#1B2330"), Color.WHITE);
+        ppBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (musicService != null) musicService.togglePlayPause();
+                refreshView.run();
+            }
+        });
+        botRow.addView(ppBtn, makePillLp(1f, dp(6)));
+
+        TextView saveBtn = makeSmallPill("💾 Guardar", Color.parseColor("#2E7D32"), Color.WHITE);
+        saveBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                StringBuilder lrc = new StringBuilder();
+                long lastT = 0;
+                for (int i = 0; i < lines.size(); i++) {
+                    long t = stampedMs[i] >= 0 ? stampedMs[i] : lastT + 2000L;
+                    lastT = t;
+                    lrc.append('[').append(LyricsParser.formatLrcTime(t)).append(']').append(lines.get(i)).append('\n');
+                }
+                String raw = lrc.toString();
+                LyricsParser.Result parsed = LyricsParser.parseLrcText(raw, "Manual (sincronizada a mano)");
+                if (parsed != null && !parsed.lines.isEmpty()) {
+                    LyricsStore.save(MainActivity.this, song.id, raw, LyricsStore.ORIGIN_MANUAL, "Sincronizada línea por línea");
+                    prefs.setLyricsOffsetMs(song.id, 0);
+                    manualLyricsCache.put(song.id, parsed);
+                    rawLyricsTextCache.put(song.id, raw);
+                    indexLyricsResult(song.id, parsed);
+                    Toast.makeText(MainActivity.this, "¡Letra sincronizada guardada! ✓", Toast.LENGTH_LONG).show();
+                }
+                dlg.dismiss();
+                showLyricsDialog(song);
+            }
+        });
+        botRow.addView(saveBtn, makePillLp(1.1f, 0));
+        root.addView(botRow, brLp);
+
+        TextView exitBtn = new TextView(this);
+        exitBtn.setText("Cancelar y salir");
+        exitBtn.setGravity(Gravity.CENTER);
+        exitBtn.setTextSize(13);
+        exitBtn.setTextColor(Color.parseColor("#9BA7B4"));
+        exitBtn.setPadding(dp(8), dp(12), dp(8), dp(2));
+        exitBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); }
+        });
+        root.addView(exitBtn);
+
+        dlg.setContentView(root);
+        dlg.show();
+    }
+
+    private void showEditLyricsLinesDialog(final Song song, final LyricsParser.Result current) {
+        final List<LyricsParser.Line> editable = new ArrayList<>();
+        if (current != null && current.lines != null) {
+            for (LyricsParser.Line l : current.lines) {
+                editable.add(new LyricsParser.Line(l.timeMs, l.text, l.words));
+            }
+        }
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(16), dp(16), dp(16), dp(12));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView t = new TextView(this);
+        t.setText("✎ Editar líneas y tiempos");
+        t.setTextSize(17);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(cText);
+        box.addView(t);
+
+        TextView sub = new TextView(this);
+        sub.setText("Toca cualquier línea para ajustar su texto o tiempo (mm:ss.cc) sin perder las demás.");
+        sub.setTextSize(12);
+        sub.setTextColor(cTextMuted);
+        sub.setPadding(0, dp(2), 0, dp(8));
+        box.addView(sub);
+
+        ScrollView sv = new ScrollView(this);
+        final LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        sv.addView(col);
+        int maxH = Math.min((int) (getResources().getDisplayMetrics().heightPixels * 0.56f), dp(400));
+        box.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxH));
+
+        final Runnable[] renderRef = new Runnable[1];
+        renderRef[0] = new Runnable() {
+            @Override public void run() {
+                col.removeAllViews();
+                for (int i = 0; i < editable.size(); i++) {
+                    final int idx = i;
+                    final LyricsParser.Line line = editable.get(i);
+                    TextView row = new TextView(MainActivity.this);
+                    String ts = line.timeMs >= 0 ? "[" + LyricsParser.formatLrcTime(line.timeMs) + "]  " : "[--:--.--]  ";
+                    row.setText(ts + line.text);
+                    row.setTextSize(13);
+                    row.setTextColor(cText);
+                    row.setPadding(dp(10), dp(9), dp(10), dp(9));
+                    row.setBackground(roundRect(cBg, 10, cBorder, Math.max(1, dp(0.6f))));
+                    LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    rlp.bottomMargin = dp(5);
+                    row.setOnClickListener(new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            showEditSingleLyricLineDialog(editable, idx, renderRef[0]);
+                        }
+                    });
+                    col.addView(row, rlp);
+                }
+            }
+        };
+        renderRef[0].run();
+
+        LinearLayout bot = new LinearLayout(this);
+        bot.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bLp.topMargin = dp(10);
+
+        TextView addBtn = makeSmallPill("+ Línea", cSurfaceAlt, cText);
+        addBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                long tNew = editable.isEmpty() ? 0L : Math.max(0L, editable.get(editable.size() - 1).timeMs + 3000L);
+                editable.add(new LyricsParser.Line(tNew, "Nueva línea"));
+                renderRef[0].run();
+                showEditSingleLyricLineDialog(editable, editable.size() - 1, renderRef[0]);
+            }
+        });
+        bot.addView(addBtn, makePillLp(0.85f, dp(6)));
+
+        TextView saveAll = makeSmallPill("💾 Guardar cambios", cPrimary, Color.WHITE);
+        saveAll.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                boolean hasSynced = false;
+                for (LyricsParser.Line l : editable) {
+                    if (l.timeMs >= 0) { hasSynced = true; break; }
+                }
+                LyricsParser.Result updated = new LyricsParser.Result(editable, hasSynced, "Manual (editada)");
+                String raw = LyricsParser.toLrcText(updated, 0L);
+                LyricsStore.save(MainActivity.this, song.id, raw, LyricsStore.ORIGIN_MANUAL, "Editada manualmente");
+                manualLyricsCache.put(song.id, updated);
+                rawLyricsTextCache.put(song.id, raw);
+                indexLyricsResult(song.id, updated);
+                dlg.dismiss();
+                showLyricsDialog(song);
+                Toast.makeText(MainActivity.this, "Cambios guardados en la letra ✓", Toast.LENGTH_SHORT).show();
+            }
+        });
+        bot.addView(saveAll, makePillLp(1.4f, 0));
+        box.addView(bot, bLp);
+
+        TextView close = new TextView(this);
+        close.setText("Cerrar");
+        close.setGravity(Gravity.CENTER);
+        close.setTextSize(13);
+        close.setTextColor(cTextMuted);
+        close.setPadding(dp(8), dp(8), dp(8), dp(2));
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); }
+        });
+        box.addView(close);
+        showRoundedDialog(dlg, box);
+    }
+
+    private void showEditSingleLyricLineDialog(final List<LyricsParser.Line> editable, final int idx, final Runnable onDone) {
+        final LyricsParser.Line line = editable.get(idx);
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(16), dp(18), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView t = new TextView(this);
+        t.setText("Editar línea #" + (idx + 1));
+        t.setTextSize(16);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(cText);
+        box.addView(t);
+
+        final EditText timeEt = new EditText(this);
+        timeEt.setText(line.timeMs >= 0 ? LyricsParser.formatLrcTime(line.timeMs) : "00:00.00");
+        timeEt.setHint("mm:ss.cc (ej. 01:12.50)");
+        timeEt.setTextSize(14);
+        timeEt.setTextColor(cText);
+        timeEt.setHintTextColor(cTextMuted);
+        timeEt.setSingleLine(true);
+        timeEt.setPadding(dp(10), dp(8), dp(10), dp(8));
+        timeEt.setBackground(roundRect(cBg, 10, cBorder, Math.max(1, dp(0.75f))));
+        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tLp.topMargin = dp(10);
+        box.addView(timeEt, tLp);
+
+        // Atajos rápidos −100 / +100 ms
+        LinearLayout nudge = new LinearLayout(this);
+        nudge.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams nLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        nLp.topMargin = dp(6);
+        final int[] nDeltas = new int[]{-500, -100, 100, 500};
+        for (int i = 0; i < nDeltas.length; i++) {
+            final int d = nDeltas[i];
+            TextView nb = makeSmallPill((d > 0 ? "+" : "") + d + "ms", cSurfaceAlt, cText);
+            nb.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    long base = LyricsParser.parseTimeStringMs(timeEt.getText().toString());
+                    if (base < 0) base = Math.max(0L, line.timeMs);
+                    timeEt.setText(LyricsParser.formatLrcTime(Math.max(0L, base + d)));
+                }
+            });
+            nudge.addView(nb, makePillLp(1f, i < 3 ? dp(4) : 0));
+        }
+        box.addView(nudge, nLp);
+
+        final EditText textEt = new EditText(this);
+        textEt.setText(line.text);
+        textEt.setHint("Texto de la línea");
+        textEt.setTextSize(14);
+        textEt.setTextColor(cText);
+        textEt.setHintTextColor(cTextMuted);
+        textEt.setPadding(dp(10), dp(8), dp(10), dp(8));
+        textEt.setBackground(roundRect(cBg, 10, cBorder, Math.max(1, dp(0.75f))));
+        LinearLayout.LayoutParams xLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        xLp.topMargin = dp(10);
+        box.addView(textEt, xLp);
+
+        LinearLayout bot = new LinearLayout(this);
+        bot.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bLp.topMargin = dp(12);
+
+        TextView delBtn = makeSmallPill("🗑 Borrar", cSurfaceAlt, Color.parseColor("#D93025"));
+        delBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                editable.remove(idx);
+                dlg.dismiss();
+                if (onDone != null) onDone.run();
+            }
+        });
+        bot.addView(delBtn, makePillLp(0.9f, dp(6)));
+
+        TextView okBtn = makeSmallPill("Aplicar", cPrimary, Color.WHITE);
+        okBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                long newMs = LyricsParser.parseTimeStringMs(timeEt.getText().toString());
+                if (newMs < 0) newMs = line.timeMs;
+                String newTxt = textEt.getText() != null ? textEt.getText().toString().trim() : "";
+                if (newTxt.isEmpty()) newTxt = "♪";
+                editable.set(idx, new LyricsParser.Line(newMs, newTxt, null));
+                java.util.Collections.sort(editable, new java.util.Comparator<LyricsParser.Line>() {
+                    @Override public int compare(LyricsParser.Line a, LyricsParser.Line b) {
+                        return Long.compare(a.timeMs, b.timeMs);
+                    }
+                });
+                dlg.dismiss();
+                if (onDone != null) onDone.run();
+            }
+        });
+        bot.addView(okBtn, makePillLp(1.3f, 0));
+        box.addView(bot, bLp);
+        showRoundedDialog(dlg, box);
+    }
+
     private void loadExternalLrcFromUri(Uri uri, long songId) {
         try (InputStream is = getContentResolver().openInputStream(uri)) {
-            LyricsParser.Result r = LyricsParser.parseFromStream(is, "Archivo .lrc externo");
+            LyricsParser.Result r = LyricsParser.parseFromStream(is, "Manual (.lrc)");
             if (r != null && !r.lines.isEmpty()) {
+                String raw = LyricsParser.toLrcText(r, 0L);
+                LyricsStore.save(this, songId, raw, LyricsStore.ORIGIN_MANUAL, ".lrc importado");
                 manualLyricsCache.put(songId, r);
+                rawLyricsTextCache.put(songId, raw);
+                indexLyricsResult(songId, r);
                 Toast.makeText(this, "Letras cargadas (" + r.lines.size() + " líneas) ✓", Toast.LENGTH_SHORT).show();
                 Song s = songById.get(songId);
                 if (s != null) showLyricsDialog(s);
@@ -5977,7 +6804,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 showErrorLogDialog();
             }
         }));
-        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v3.6)", cText, new View.OnClickListener() {
+        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v3.7)", cText, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 dlg.dismiss();
                 showAboutChangelogDialog();
@@ -6163,7 +6990,14 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     }
 
     private void showAboutChangelogDialog() {
-        String log = "v3.6 — Bloque 6: Modo DJ / Cabina de pedidos y karaoke\n"
+        String log = "v3.7 — Letras sincronizadas perfectas (Automática, Manual, Ajuste fino y Karaoke)\n"
+                + "• Ajuste fino de sincronía por canción (−100 / −10 / 0 ms / +10 / +100 ms), en vivo y guardado para siempre.\n"
+                + "• Letra automática en LRCLIB al reproducir (elige la versión que mejor coincide en duración, muestra cuál eligió y la guarda offline).\n"
+                + "• Prioridad clara y etiqueta de origen: Manual, Incrustada (MP3 SYLT/USLT) o Automática (LRCLIB).\n"
+                + "• Pegar y sincronizar tocando línea por línea mientras suena, editar cualquier línea/tiempo y exportar .lrc.\n"
+                + "• Vista previa antes de incrustar en el MP3 (conserva audio, título, artista, álbum y portada) y opción de aplicar el ajuste ms.\n"
+                + "• Karaoke palabra por palabra (Enhanced LRC), tamaño de letra ajustable (A−/A+) y modo pantalla completa solo letra.\n\n"
+                + "v3.6 — Bloque 6: Modo DJ / Cabina de pedidos y karaoke\n"
                 + "• Pantalla oscura siempre encendida con carátula grande, título y artista gigantes y barra de tiempo interactiva.\n"
                 + "• Letra sincronizada corriendo en vivo (toca cualquier línea para saltar, o busca la letra con LRCLIB en 1 toque).\n"
                 + "• Cola de pedidos visible: agrega canciones sin cortar la que suena (con nombre opcional de quien la pide), reordena arrastrando ≡ y marca ✓ Ya sonó.\n"
@@ -7009,10 +7843,10 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         }).start();
     }
 
-    // ---- v3.3 (Bloque 3): LRCLIB + incrustar/quitar letra MP3 + carátulas automáticas con vista previa ----
+    // ---- v3.3 + v3.7: LRCLIB + incrustar con vista previa y ajuste fino / quitar letra MP3 ----
     private void fetchLyricsFromLrclib(final Song song) {
         if (song == null) return;
-        Toast.makeText(this, "Buscando letra en LRCLIB…", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "Buscando la mejor versión en LRCLIB…", Toast.LENGTH_SHORT).show();
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -7029,27 +7863,19 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                             }
                             final String rawText = resp.bestText();
                             final LyricsParser.Result parsed = LyricsParser.parseLrcText(
-                                    rawText, resp.hasSynced() ? "LRCLIB (sincronizada)" : "LRCLIB (texto)");
+                                    rawText, resp.hasSynced() ? "Automática (LRCLIB)" : "Automática (texto LRCLIB)");
                             if (parsed == null || parsed.lines.isEmpty()) {
                                 Toast.makeText(MainActivity.this, "LRCLIB devolvió una letra vacía", Toast.LENGTH_SHORT).show();
                                 return;
                             }
+                            LyricsStore.save(MainActivity.this, song.id, rawText, LyricsStore.ORIGIN_AUTO, resp.matchSummary);
                             manualLyricsCache.put(song.id, parsed);
                             rawLyricsTextCache.put(song.id, rawText);
-                            StringBuilder plain = new StringBuilder();
-                            for (LyricsParser.Line l : parsed.lines) {
-                                if (l.text != null && !l.text.trim().isEmpty()) {
-                                    plain.append(l.text.trim()).append('\n');
-                                }
-                            }
-                            if (song.id > 0 && plain.length() > 0) {
-                                db.saveLyricsIndex(song.id, plain.toString(), parsed.source);
-                            }
+                            indexLyricsResult(song.id, parsed);
                             showLyricsDialog(song);
-                            boolean isMp3 = song.path != null && song.path.toLowerCase(Locale.ROOT).endsWith(".mp3");
                             Toast.makeText(MainActivity.this,
-                                    (resp.hasSynced() ? "¡Letra sincronizada descargada! " : "¡Letra descargada! ")
-                                            + (isMp3 ? "Toca «💾 Incrustar» para guardarla dentro del MP3." : "Ya quedó indexada para buscar frases."),
+                                    (resp.hasSynced() ? "Elegida: " : "Texto elegido: ")
+                                            + (resp.matchSummary.isEmpty() ? song.title : resp.matchSummary),
                                     Toast.LENGTH_LONG).show();
                         }
                     });
@@ -7067,47 +7893,104 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
 
     private void embedLyricsInMp3(final Song song, final LyricsParser.Result loaded) {
         if (song == null || loaded == null || loaded.lines.isEmpty()) return;
-        String raw = rawLyricsTextCache.get(song.id);
-        if (raw == null || raw.trim().isEmpty()) {
-            StringBuilder sb = new StringBuilder();
-            for (LyricsParser.Line l : loaded.lines) {
-                if (loaded.synced && l.timeMs >= 0) {
-                    long m = l.timeMs / 60000L;
-                    long s = (l.timeMs % 60000L) / 1000L;
-                    long cs = (l.timeMs % 1000L) / 10L;
-                    sb.append(String.format(Locale.US, "[%02d:%02d.%02d]%s\n", m, s, cs, l.text));
-                } else {
-                    sb.append(l.text).append('\n');
-                }
-            }
-            raw = sb.toString();
+        final int offsetMs = prefs.getLyricsOffsetMs(song.id);
+        final String previewText = LyricsParser.toLrcText(loaded, offsetMs);
+        final List<LyricsParser.Line> bakedLines = new ArrayList<>();
+        for (LyricsParser.Line l : loaded.lines) {
+            long t = (loaded.synced && l.timeMs >= 0) ? Math.max(0L, l.timeMs - offsetMs) : l.timeMs;
+            bakedLines.add(new LyricsParser.Line(t, l.text, l.words));
         }
-        final String textToWrite = raw;
-        Toast.makeText(this, "Incrustando letra dentro del MP3…", Toast.LENGTH_SHORT).show();
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    Mp3TagEditor.embedLyricsToMp3(MainActivity.this, song, textToWrite, loaded.lines, loaded.synced);
-                    runOnUiThread(new Runnable() {
-                        @Override public void run() {
-                            Toast.makeText(MainActivity.this,
-                                    "¡Letra incrustada en el MP3! ✓ Ahora viaja con el archivo.", Toast.LENGTH_LONG).show();
+
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(18), dp(18), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView t = new TextView(this);
+        t.setText("💾 Vista previa antes de incrustar");
+        t.setTextSize(17);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(cText);
+        box.addView(t);
+
+        String info = "Archivo: " + song.title + ".mp3\n"
+                + "Etiquetas: " + (loaded.synced ? "SYLT + USLT (sincronizada)" : "USLT (texto)") + "\n"
+                + "✓ Conserva intactos el audio, título, artista, álbum y portada.";
+        if (offsetMs != 0 && loaded.synced) {
+            info += "\n✓ Se aplicará tu ajuste guardado (" + (offsetMs > 0 ? "+" : "") + offsetMs + " ms) dentro del archivo.";
+        }
+        TextView infoTv = new TextView(this);
+        infoTv.setText(info);
+        infoTv.setTextSize(12);
+        infoTv.setTextColor(cTextMuted);
+        infoTv.setPadding(0, dp(4), 0, dp(10));
+        box.addView(infoTv);
+
+        ScrollView sv = new ScrollView(this);
+        TextView pv = new TextView(this);
+        pv.setText(previewText.length() > 4000 ? previewText.substring(0, 4000) + "\n…" : previewText);
+        pv.setTextSize(12);
+        pv.setTextColor(cText);
+        pv.setPadding(dp(10), dp(8), dp(10), dp(8));
+        sv.setBackground(roundRect(cBg, 10, cBorder, Math.max(1, dp(0.6f))));
+        sv.addView(pv);
+        int maxH = Math.min((int) (getResources().getDisplayMetrics().heightPixels * 0.40f), dp(260));
+        box.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxH));
+
+        LinearLayout bot = new LinearLayout(this);
+        bot.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bLp.topMargin = dp(12);
+
+        TextView cancelBtn = makeSmallPill("Cancelar", cSurfaceAlt, cTextMuted);
+        cancelBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); }
+        });
+        bot.addView(cancelBtn, makePillLp(1f, dp(8)));
+
+        TextView confirmBtn = makeSmallPill("💾 Incrustar ahora", cPrimary, Color.WHITE);
+        confirmBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                Toast.makeText(MainActivity.this, "Incrustando letra dentro del MP3…", Toast.LENGTH_SHORT).show();
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        try {
+                            Mp3TagEditor.embedLyricsToMp3(MainActivity.this, song, previewText, bakedLines, loaded.synced);
+                            runOnUiThread(new Runnable() {
+                                @Override public void run() {
+                                    if (offsetMs != 0 && loaded.synced) {
+                                        prefs.setLyricsOffsetMs(song.id, 0);
+                                    }
+                                    LyricsStore.clear(MainActivity.this, song.id);
+                                    manualLyricsCache.remove(song.id);
+                                    rawLyricsTextCache.remove(song.id);
+                                    Toast.makeText(MainActivity.this,
+                                            "¡Letra incrustada en el MP3! ✓ Ahora viaja con el archivo.", Toast.LENGTH_LONG).show();
+                                    showLyricsDialog(song);
+                                }
+                            });
+                        } catch (final Exception e) {
+                            AppLog.log(MainActivity.this, "LyricsEmbed", "Error: " + e.getMessage());
+                            runOnUiThread(new Runnable() {
+                                @Override public void run() {
+                                    Toast.makeText(MainActivity.this,
+                                            "No se pudo escribir en el MP3: " + e.getMessage()
+                                                    + "\n(En Android 12 usa primero «Editar etiquetas» para dar permiso de escritura.)",
+                                            Toast.LENGTH_LONG).show();
+                                }
+                            });
                         }
-                    });
-                } catch (final Exception e) {
-                    AppLog.log(MainActivity.this, "LyricsEmbed", "Error: " + e.getMessage());
-                    runOnUiThread(new Runnable() {
-                        @Override public void run() {
-                            Toast.makeText(MainActivity.this,
-                                    "No se pudo escribir en el MP3: " + e.getMessage()
-                                            + "\n(En Android 12 usa primero «Editar etiquetas» para dar permiso de escritura.)",
-                                    Toast.LENGTH_LONG).show();
-                        }
-                    });
-                }
+                    }
+                }).start();
             }
-        }).start();
+        });
+        bot.addView(confirmBtn, makePillLp(1.4f, 0));
+        box.addView(bot, bLp);
+        showRoundedDialog(dlg, box);
     }
 
     private void removeLyricsFromMp3(final Song song) {
@@ -7121,6 +8004,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                         @Override public void run() {
                             manualLyricsCache.remove(song.id);
                             rawLyricsTextCache.remove(song.id);
+                            if (removed) LyricsStore.clear(MainActivity.this, song.id);
                             Toast.makeText(MainActivity.this,
                                     removed ? "Letra quitada del archivo MP3 ✓" : "Este MP3 no tenía letras incrustadas",
                                     Toast.LENGTH_LONG).show();
@@ -8422,12 +9306,15 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             }
         }
 
-        // Resaltado y auto-scroll en vivo de la letra sincronizada
+        // Resaltado y auto-scroll en vivo de la letra sincronizada (respeta ajuste fino ms + karaoke palabra)
         if (djActiveLyrics != null && djActiveLyrics.synced && !djLyricLineViews.isEmpty()) {
-            int idx = LyricsParser.findActiveLineIndex(djActiveLyrics.lines, posMs);
+            long adjusted = Math.max(0L, posMs + prefs.getLyricsOffsetMs(cur.id));
+            int idx = LyricsParser.findActiveLineIndex(djActiveLyrics.lines, adjusted);
             if (idx != djActiveLyricIdx && idx >= 0 && idx < djLyricLineViews.size()) {
                 if (djActiveLyricIdx >= 0 && djActiveLyricIdx < djLyricLineViews.size()) {
                     TextView prev = djLyricLineViews.get(djActiveLyricIdx);
+                    LyricsParser.Line pl = djActiveLyrics.lines.get(djActiveLyricIdx);
+                    prev.setText(pl.text == null || pl.text.trim().isEmpty() ? "♪" : pl.text);
                     prev.setTextColor(Color.parseColor("#8C98A8"));
                     prev.setTextSize(14);
                     prev.setTypeface(null, Typeface.NORMAL);
@@ -8446,6 +9333,13 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                             djLyricsScroll.smoothScrollTo(0, Math.max(0, y));
                         }
                     });
+                }
+            }
+            if (idx >= 0 && idx < djActiveLyrics.lines.size() && idx < djLyricLineViews.size()) {
+                LyricsParser.Line curLine = djActiveLyrics.lines.get(idx);
+                if (curLine.words != null && !curLine.words.isEmpty()) {
+                    applyKaraokeSpan(djLyricLineViews.get(idx), curLine, adjusted, false,
+                            Color.parseColor("#81C995"), Color.WHITE, Color.parseColor("#6E7B8B"));
                 }
             }
         }
@@ -8504,7 +9398,12 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
 
         new Thread(new Runnable() {
             @Override public void run() {
-                final LyricsParser.Result loaded = LyricsParser.loadForSong(s);
+                final LyricsStore.Resolved res = LyricsStore.resolveLocal(MainActivity.this, s);
+                final LyricsParser.Result loaded = res != null ? res.result : null;
+                if (res != null && loaded != null) {
+                    manualLyricsCache.put(s.id, loaded);
+                    rawLyricsTextCache.put(s.id, res.rawText);
+                }
                 runOnUiThread(new Runnable() {
                     @Override public void run() {
                         if (djModeDialog == null || !djModeDialog.isShowing() || djLoadedSongId != s.id) return;
@@ -8529,24 +9428,19 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     private void fetchDjLyricsOnline(final Song s) {
         if (djLyricsLoading) return;
         djLyricsLoading = true;
-        Toast.makeText(this, "Buscando letra para «" + s.title + "»…", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "Buscando la mejor versión para «" + s.title + "»…", Toast.LENGTH_SHORT).show();
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
                     final LrclibClient.LrcResponse resp = LrclibClient.fetchForSong(s);
-                    final String chosen = resp != null && resp.hasSynced() ? resp.syncedLyrics
-                            : (resp != null ? resp.plainLyrics : "");
+                    final String chosen = resp != null ? resp.bestText() : "";
                     final LyricsParser.Result parsed = (chosen != null && !chosen.trim().isEmpty())
-                            ? LyricsParser.parseLrcText(chosen, "LRCLIB") : null;
-                    if (parsed != null && !parsed.lines.isEmpty()) {
+                            ? LyricsParser.parseLrcText(chosen, "Automática (LRCLIB)") : null;
+                    if (parsed != null && !parsed.lines.isEmpty() && resp != null) {
+                        LyricsStore.save(MainActivity.this, s.id, chosen, LyricsStore.ORIGIN_AUTO, resp.matchSummary);
                         manualLyricsCache.put(s.id, parsed);
-                        StringBuilder plain = new StringBuilder();
-                        for (LyricsParser.Line l : parsed.lines) {
-                            if (l.text != null && !l.text.trim().isEmpty()) {
-                                plain.append(l.text.trim()).append('\n');
-                            }
-                        }
-                        db.saveLyricsIndex(s.id, plain.toString(), "LRCLIB");
+                        rawLyricsTextCache.put(s.id, chosen);
+                        indexLyricsResult(s.id, parsed);
                     }
                     runOnUiThread(new Runnable() {
                         @Override public void run() {
@@ -8555,8 +9449,10 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                             if (parsed != null && !parsed.lines.isEmpty()) {
                                 renderDjLyrics(s, parsed);
                                 Toast.makeText(MainActivity.this,
-                                        parsed.synced ? "Letra sincronizada lista ✓" : "Letra descargada ✓",
-                                        Toast.LENGTH_SHORT).show();
+                                        resp != null && !resp.matchSummary.isEmpty()
+                                                ? "Elegida: " + resp.matchSummary
+                                                : "Letra descargada ✓",
+                                        Toast.LENGTH_LONG).show();
                             } else {
                                 Toast.makeText(MainActivity.this, "No se encontró letra para esta canción", Toast.LENGTH_SHORT).show();
                             }

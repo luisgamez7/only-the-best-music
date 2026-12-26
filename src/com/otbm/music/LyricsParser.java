@@ -10,21 +10,44 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Lector de letras sincronizadas (.lrc externas e incrustadas en MP3 ID3v2 USLT/SYLT).
+ * Lector y serializador de letras sincronizadas (.lrc externas, Enhanced LRC karaoke
+ * palabra por palabra, e incrustadas en MP3 ID3v2 USLT/SYLT).
  * 100% local, sin librerías externas.
  */
 public class LyricsParser {
 
+    public static class WordTiming {
+        public final long timeMs;
+        public final String text;
+        public final int startChar;
+        public final int endChar;
+
+        public WordTiming(long timeMs, String text, int startChar, int endChar) {
+            this.timeMs = timeMs;
+            this.text = text;
+            this.startChar = startChar;
+            this.endChar = endChar;
+        }
+    }
+
     public static class Line {
         public final long timeMs; // -1 si la letra no tiene marcas de tiempo
         public final String text;
+        public final List<WordTiming> words; // null si no trae tiempos por palabra
+
         public Line(long timeMs, String text) {
+            this(timeMs, text, null);
+        }
+
+        public Line(long timeMs, String text, List<WordTiming> words) {
             this.timeMs = timeMs;
-            this.text = text;
+            this.text = text != null ? text : "";
+            this.words = (words != null && !words.isEmpty()) ? words : null;
         }
     }
 
@@ -32,32 +55,57 @@ public class LyricsParser {
         public final List<Line> lines;
         public final boolean synced;
         public final String source;
+        public final boolean hasWordTimings;
+
         public Result(List<Line> lines, boolean synced, String source) {
             this.lines = lines;
             this.synced = synced;
             this.source = source;
+            boolean hw = false;
+            if (lines != null) {
+                for (Line l : lines) {
+                    if (l.words != null && !l.words.isEmpty()) {
+                        hw = true;
+                        break;
+                    }
+                }
+            }
+            this.hasWordTimings = hw;
         }
     }
 
     private static final Pattern LRC_TIME_PAT = Pattern.compile("\\[(\\d{1,3}):(\\d{2})(?:[.,:](\\d{1,3}))?\\]");
+    private static final Pattern WORD_TIME_PAT = Pattern.compile("<(\\d{1,3}):(\\d{2})(?:[.,:](\\d{1,3}))?>");
     private static final Pattern LRC_OFFSET_PAT = Pattern.compile("\\[offset:([+-]?\\d+)\\]", Pattern.CASE_INSENSITIVE);
 
     public static Result loadForSong(Song song) {
         if (song == null || song.path == null || song.path.isEmpty()) return null;
-        File audioFile = new File(song.path);
         // 1) Busca archivo .lrc con el mismo nombre en la misma carpeta
+        Result external = loadExternalSidecarOnly(song);
+        if (external != null && !external.lines.isEmpty()) return external;
+        // 2) Busca letras incrustadas dentro de MP3 (ID3v2 SYLT o USLT)
+        return loadEmbeddedOnly(song);
+    }
+
+    public static Result loadExternalSidecarOnly(Song song) {
+        if (song == null || song.path == null || song.path.isEmpty()) return null;
+        File audioFile = new File(song.path);
         File lrcFile = findMatchingLrc(audioFile);
         if (lrcFile != null && lrcFile.exists() && lrcFile.canRead()) {
             try (FileInputStream fis = new FileInputStream(lrcFile)) {
                 String text = readUtf8WithFallback(fis);
-                Result r = parseLrcText(text, "Archivo .lrc");
+                Result r = parseLrcText(text, "Manual (.lrc en carpeta)");
                 if (r != null && !r.lines.isEmpty()) return r;
             } catch (Exception ignored) {}
         }
-        // 2) Busca letras incrustadas dentro de MP3 (ID3v2 SYLT o USLT)
-        if (audioFile.exists() && audioFile.canRead() && song.path.toLowerCase().endsWith(".mp3")) {
-            Result embedded = extractMp3Id3Lyrics(audioFile);
-            if (embedded != null && !embedded.lines.isEmpty()) return embedded;
+        return null;
+    }
+
+    public static Result loadEmbeddedOnly(Song song) {
+        if (song == null || song.path == null || song.path.isEmpty()) return null;
+        File audioFile = new File(song.path);
+        if (audioFile.exists() && audioFile.canRead() && song.path.toLowerCase(Locale.ROOT).endsWith(".mp3")) {
+            return extractMp3Id3Lyrics(audioFile);
         }
         return null;
     }
@@ -72,6 +120,54 @@ public class LyricsParser {
         }
     }
 
+    public static String toLrcText(Result result, long bakeOffsetMs) {
+        if (result == null || result.lines == null || result.lines.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (Line l : result.lines) {
+            if (result.synced && l.timeMs >= 0) {
+                long t = Math.max(0L, l.timeMs - bakeOffsetMs);
+                sb.append('[').append(formatLrcTime(t)).append(']');
+                if (l.words != null && !l.words.isEmpty()) {
+                    for (WordTiming w : l.words) {
+                        long wt = Math.max(0L, w.timeMs - bakeOffsetMs);
+                        sb.append('<').append(formatLrcTime(wt)).append('>').append(w.text);
+                    }
+                    sb.append('\n');
+                } else {
+                    sb.append(l.text).append('\n');
+                }
+            } else {
+                sb.append(l.text).append('\n');
+            }
+        }
+        return sb.toString();
+    }
+
+    public static String formatLrcTime(long ms) {
+        long safe = Math.max(0L, ms);
+        long min = safe / 60000L;
+        long sec = (safe % 60000L) / 1000L;
+        long cs = (safe % 1000L) / 10L;
+        return String.format(Locale.US, "%02d:%02d.%02d", min, sec, cs);
+    }
+
+    public static long parseTimeStringMs(String raw) {
+        if (raw == null) return -1L;
+        String s = raw.trim().replace("[", "").replace("]", "");
+        Matcher m = Pattern.compile("^(\\d{1,3}):(\\d{2})(?:[.,:](\\d{1,3}))?$").matcher(s);
+        if (!m.matches()) return -1L;
+        long min = Long.parseLong(m.group(1));
+        long sec = Long.parseLong(m.group(2));
+        String frac = m.group(3);
+        long ms = 0;
+        if (frac != null) {
+            if (frac.length() == 1) ms = Long.parseLong(frac) * 100L;
+            else if (frac.length() == 2) ms = Long.parseLong(frac) * 10L;
+            else ms = Long.parseLong(frac.substring(0, 3));
+        }
+        return Math.max(0L, min * 60000L + sec * 1000L + ms);
+    }
+
     private static File findMatchingLrc(File audioFile) {
         File parent = audioFile.getParentFile();
         if (parent == null || !parent.exists()) return null;
@@ -82,12 +178,11 @@ public class LyricsParser {
         if (exact.exists()) return exact;
         File upper = new File(parent, base + ".LRC");
         if (upper.exists()) return upper;
-        // Búsqueda insensible a mayúsculas en esa carpeta
         File[] list = parent.listFiles();
         if (list != null) {
-            String target = (base + ".lrc").toLowerCase();
+            String target = (base + ".lrc").toLowerCase(Locale.ROOT);
             for (File f : list) {
-                if (f.isFile() && f.getName().toLowerCase().equals(target)) return f;
+                if (f.isFile() && f.getName().toLowerCase(Locale.ROOT).equals(target)) return f;
             }
         }
         return null;
@@ -113,22 +208,25 @@ public class LyricsParser {
             List<Long> times = new ArrayList<>();
             int lastEnd = 0;
             while (m.find()) {
-                long min = Long.parseLong(m.group(1));
-                long sec = Long.parseLong(m.group(2));
-                String frac = m.group(3);
-                long ms = 0;
-                if (frac != null) {
-                    if (frac.length() == 1) ms = Long.parseLong(frac) * 100L;
-                    else if (frac.length() == 2) ms = Long.parseLong(frac) * 10L;
-                    else ms = Long.parseLong(frac.substring(0, 3));
-                }
-                times.add(Math.max(0L, min * 60000L + sec * 1000L + ms + offsetMs));
+                long ms = parseFracMs(m.group(1), m.group(2), m.group(3));
+                times.add(Math.max(0L, ms + offsetMs));
                 lastEnd = m.end();
             }
             if (!times.isEmpty()) {
-                String txt = line.substring(lastEnd).trim();
-                if (txt.isEmpty()) txt = "♪";
-                for (long t : times) syncedLines.add(new Line(t, txt));
+                String rawTxt = line.substring(lastEnd).trim();
+                List<WordTiming> words = null;
+                String displayTxt = rawTxt;
+                if (rawTxt.contains("<") && rawTxt.contains(">")) {
+                    ParsedEnhanced eh = parseEnhancedWords(rawTxt, offsetMs);
+                    if (eh != null) {
+                        displayTxt = eh.plainText;
+                        words = eh.words;
+                    }
+                }
+                if (displayTxt.isEmpty()) displayTxt = "♪";
+                for (long t : times) {
+                    syncedLines.add(new Line(t, displayTxt, words));
+                }
             } else if (!line.startsWith("[") || !line.endsWith("]")) {
                 plainLines.add(new Line(-1L, line));
             }
@@ -147,6 +245,58 @@ public class LyricsParser {
             return new Result(plainLines, false, source);
         }
         return null;
+    }
+
+    private static class ParsedEnhanced {
+        final String plainText;
+        final List<WordTiming> words;
+        ParsedEnhanced(String plainText, List<WordTiming> words) {
+            this.plainText = plainText;
+            this.words = words;
+        }
+    }
+
+    private static ParsedEnhanced parseEnhancedWords(String rawTxt, long offsetMs) {
+        Matcher wm = WORD_TIME_PAT.matcher(rawTxt);
+        List<int[]> tagRanges = new ArrayList<>();
+        List<Long> tagTimes = new ArrayList<>();
+        while (wm.find()) {
+            long ms = parseFracMs(wm.group(1), wm.group(2), wm.group(3));
+            tagRanges.add(new int[]{wm.start(), wm.end()});
+            tagTimes.add(Math.max(0L, ms + offsetMs));
+        }
+        if (tagRanges.isEmpty()) return null;
+
+        StringBuilder plain = new StringBuilder();
+        List<WordTiming> words = new ArrayList<>();
+        // Texto antes del primer tag
+        if (tagRanges.get(0)[0] > 0) {
+            plain.append(rawTxt.substring(0, tagRanges.get(0)[0]));
+        }
+        for (int i = 0; i < tagRanges.size(); i++) {
+            int segStart = tagRanges.get(i)[1];
+            int segEnd = (i + 1 < tagRanges.size()) ? tagRanges.get(i + 1)[0] : rawTxt.length();
+            String seg = rawTxt.substring(segStart, segEnd);
+            if (seg.isEmpty()) continue;
+            int charStart = plain.length();
+            plain.append(seg);
+            int charEnd = plain.length();
+            words.add(new WordTiming(tagTimes.get(i), seg, charStart, charEnd));
+        }
+        if (words.isEmpty()) return null;
+        return new ParsedEnhanced(plain.toString().trim(), words);
+    }
+
+    private static long parseFracMs(String minS, String secS, String frac) {
+        long min = Long.parseLong(minS);
+        long sec = Long.parseLong(secS);
+        long ms = 0;
+        if (frac != null) {
+            if (frac.length() == 1) ms = Long.parseLong(frac) * 100L;
+            else if (frac.length() == 2) ms = Long.parseLong(frac) * 10L;
+            else ms = Long.parseLong(frac.substring(0, 3));
+        }
+        return min * 60000L + sec * 1000L + ms;
     }
 
     public static int findActiveLineIndex(List<Line> lines, long posMs) {
@@ -204,10 +354,10 @@ public class LyricsParser {
                 pos += frameSize;
             }
             if (syltLines != null && !syltLines.isEmpty()) {
-                return new Result(syltLines, true, "Incrustada (ID3 SYLT)");
+                return new Result(syltLines, true, "Incrustada (MP3 SYLT)");
             }
             if (usltText != null && !usltText.trim().isEmpty()) {
-                return parseLrcText(usltText, "Incrustada (ID3 USLT)");
+                return parseLrcText(usltText, "Incrustada (MP3 USLT)");
             }
         } catch (Exception ignored) {}
         return null;
@@ -217,7 +367,7 @@ public class LyricsParser {
         if (len < 5) return null;
         int enc = d[off] & 0xFF;
         Charset cs = charsetForEncoding(enc);
-        int i = off + 4; // skip encoding + 3-byte language
+        int i = off + 4;
         int end = off + len;
         i = skipNullTerminated(d, i, end, enc);
         if (i >= end) return null;
@@ -228,7 +378,7 @@ public class LyricsParser {
         if (len < 7) return null;
         int enc = d[off] & 0xFF;
         Charset cs = charsetForEncoding(enc);
-        int format = d[off + 4] & 0xFF; // 2 = milliseconds
+        int format = d[off + 4] & 0xFF;
         int i = off + 6;
         int end = off + len;
         i = skipNullTerminated(d, i, end, enc);

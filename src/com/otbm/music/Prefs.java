@@ -492,4 +492,33 @@ public class Prefs {
     public void setLastAutoBackupMs(long ts) {
         sp.edit().putLong("last_auto_backup_ms", ts).apply();
     }
+
+    // ---- Sistema avanzado de letras sincronizadas (v3.7) ----
+    public int getLyricsOffsetMs(long songId) {
+        if (songId <= 0) return 0;
+        return sp.getInt("lyrics_offset_ms_" + songId, 0);
+    }
+
+    public void setLyricsOffsetMs(long songId, int offsetMs) {
+        if (songId <= 0) return;
+        int clamped = Math.max(-30000, Math.min(30000, offsetMs));
+        sp.edit().putInt("lyrics_offset_ms_" + songId, clamped).apply();
+    }
+
+    public boolean isAutoLyricsEnabled() {
+        return sp.getBoolean("auto_lyrics_enabled", true);
+    }
+
+    public void setAutoLyricsEnabled(boolean enabled) {
+        sp.edit().putBoolean("auto_lyrics_enabled", enabled).apply();
+    }
+
+    public int getLyricsFontSizeSp() {
+        return sp.getInt("lyrics_font_size_sp", 17);
+    }
+
+    public void setLyricsFontSizeSp(int spSize) {
+        int clamped = Math.max(13, Math.min(34, spSize));
+        sp.edit().putInt("lyrics_font_size_sp", clamped).apply();
+    }
 }
