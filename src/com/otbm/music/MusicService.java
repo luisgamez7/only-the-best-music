@@ -456,7 +456,7 @@ public class MusicService extends Service implements
         } else {
             boolean playing = isPlaying();
             String sub = (playing ? "● Sonando · " : "⏸ En pausa · ") + s.artist;
-            MusicWidgetProvider.updateAll(this, s.title, sub, playing);
+            MusicWidgetProvider.updateAll(this, s.title, sub, playing, s);
         }
     }
 

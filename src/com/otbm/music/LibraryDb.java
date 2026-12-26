@@ -936,6 +936,46 @@ public class LibraryDb extends SQLiteOpenHelper {
         return res;
     }
 
+    // ---- Caché de traducciones de títulos EN → ES (v3.8) ----
+    private void createTitleTranslationsTable(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS title_translations ("
+                + "title_key TEXT PRIMARY KEY, "
+                + "orig_title TEXT, "
+                + "translated_es TEXT, "
+                + "source TEXT, "
+                + "updated_at INTEGER)");
+    }
+
+    public String getTitleTranslation(String titleKey) {
+        if (titleKey == null || titleKey.isEmpty()) return null;
+        Cursor c = null;
+        try {
+            SQLiteDatabase db = getReadableDatabase();
+            createTitleTranslationsTable(db);
+            c = db.rawQuery("SELECT translated_es FROM title_translations WHERE title_key=?", new String[]{titleKey});
+            if (c.moveToFirst()) return c.getString(0);
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return null;
+    }
+
+    public void saveTitleTranslation(String titleKey, String origTitle, String translatedEs, String source) {
+        if (titleKey == null || titleKey.isEmpty() || translatedEs == null || translatedEs.trim().isEmpty()) return;
+        try {
+            SQLiteDatabase db = getWritableDatabase();
+            createTitleTranslationsTable(db);
+            ContentValues cv = new ContentValues();
+            cv.put("title_key", titleKey);
+            cv.put("orig_title", origTitle == null ? "" : origTitle);
+            cv.put("translated_es", translatedEs.trim());
+            cv.put("source", source == null ? "online" : source);
+            cv.put("updated_at", System.currentTimeMillis());
+            db.insertWithOnConflict("title_translations", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+        } catch (Exception ignored) {}
+    }
+
     public static long getDatabaseSizeBytes(Context ctx) {
         if (ctx == null) return 0L;
         java.io.File f = ctx.getDatabasePath(DB_NAME);

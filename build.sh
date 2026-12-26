@@ -62,13 +62,23 @@ echo "4) Convirtiendo a formato Android (DEX)..."
   $(find "$BUILD/obj" -name '*.class') \
   "$VLC_JAR"
 
-echo "5) Empaquetando APK con librerías nativas LibVLC..."
-cp "$BUILD/apk/unsigned.apk" "$BUILD/apk/with_dex.apk"
-(cd "$BUILD/dex" && zip -q "$BUILD/apk/with_dex.apk" classes*.dex)
+echo "5) Empaquetando APKs (arm64-v8a ligero, armeabi-v7a y universal)..."
+cp "$BUILD/apk/unsigned.apk" "$BUILD/apk/base_dex.apk"
+(cd "$BUILD/dex" && zip -q "$BUILD/apk/base_dex.apk" classes*.dex)
+
+cp "$BUILD/apk/base_dex.apk" "$BUILD/apk/with_dex.apk"
 (cd "$BUILD/vlc" && zip -q -r "$BUILD/apk/with_dex.apk" lib)
+
+cp "$BUILD/apk/base_dex.apk" "$BUILD/apk/arm64_raw.apk"
+(cd "$BUILD/vlc" && zip -q -r "$BUILD/apk/arm64_raw.apk" lib/arm64-v8a)
+
+cp "$BUILD/apk/base_dex.apk" "$BUILD/apk/armv7_raw.apk"
+(cd "$BUILD/vlc" && zip -q -r "$BUILD/apk/armv7_raw.apk" lib/armeabi-v7a)
 
 echo "6) Optimizando alineación (zipalign)..."
 "$BT/zipalign" -f -p 4 "$BUILD/apk/with_dex.apk" "$BUILD/apk/aligned.apk"
+"$BT/zipalign" -f -p 4 "$BUILD/apk/arm64_raw.apk" "$BUILD/apk/arm64_aligned.apk"
+"$BT/zipalign" -f -p 4 "$BUILD/apk/armv7_raw.apk" "$BUILD/apk/armv7_aligned.apk"
 
 echo "7) Firmando la app (100% propia)..."
 KS_PASS="${KEYSTORE_PASS:-}"
@@ -88,13 +98,13 @@ if [ ! -f "$KEYSTORE" ]; then
     -dname "CN=Only The Best Music, OU=Personal, O=Local, L=Venezuela, ST=VE, C=VE" >/dev/null 2>&1
 fi
 
-"$BT/apksigner" sign \
-  --ks "$KEYSTORE" \
-  --ks-pass "pass:$KS_PASS" \
-  --key-pass "pass:$KS_PASS" \
-  --out "$OUT_APK" \
-  "$BUILD/apk/aligned.apk"
+OUT_ARM64="$PROJECT_DIR/OnlyTheBestMusic-arm64.apk"
+OUT_ARMV7="$PROJECT_DIR/OnlyTheBestMusic-armv7.apk"
 
-echo "8) Verificando firma..."
-"$BT/apksigner" verify --verbose "$OUT_APK" | head -n 10
-ls -lh "$OUT_APK"
+"$BT/apksigner" sign --ks "$KEYSTORE" --ks-pass "pass:$KS_PASS" --key-pass "pass:$KS_PASS" --out "$OUT_APK" "$BUILD/apk/aligned.apk"
+"$BT/apksigner" sign --ks "$KEYSTORE" --ks-pass "pass:$KS_PASS" --key-pass "pass:$KS_PASS" --out "$OUT_ARM64" "$BUILD/apk/arm64_aligned.apk"
+"$BT/apksigner" sign --ks "$KEYSTORE" --ks-pass "pass:$KS_PASS" --key-pass "pass:$KS_PASS" --out "$OUT_ARMV7" "$BUILD/apk/armv7_aligned.apk"
+
+echo "8) Verificando firmas y tamaños..."
+"$BT/apksigner" verify --verbose "$OUT_ARM64" | head -n 6
+ls -lh "$OUT_ARM64" "$OUT_ARMV7" "$OUT_APK"

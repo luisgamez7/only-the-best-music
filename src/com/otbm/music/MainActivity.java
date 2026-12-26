@@ -171,6 +171,11 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     // Referencias para actualizar el diálogo del reproductor completo
     private Dialog playerDialog;
     private TextView dlgTitle, dlgMeta, dlgCurTime, dlgTotTime, dlgPlayBtn, dlgFallbackIcon;
+    private TextView dlgTranslateBtn, dlgTranslationTv;
+    private long dlgTranslationSongId = -1L;
+    private String dlgLastTranslationText = "";
+    private boolean dlgTranslationShown = false;
+    private Uri pendingExternalAudioUri;
     private ImageView dlgArtImage;
     private TextView dlgOnlyMarkedBtn, dlgRepeatBtn, dlgShuffleBtn;
     private TextView dlgSpeedBtn, dlgSleepBtn, dlgCrossfadeBtn, dlgGestureHud;
@@ -274,10 +279,74 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         bindService(serviceIntent, conn, Context.BIND_AUTO_CREATE);
 
         buildShell();
+        handleIncomingAudioIntent(getIntent());
         checkPermissionsAndLoad();
     }
 
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIncomingAudioIntent(intent);
+        playPendingExternalAudioIfAny();
+    }
+
+    private void handleIncomingAudioIntent(Intent intent) {
+        if (intent == null) return;
+        if (Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null) {
+            String mime = intent.getType();
+            if (mime != null && mime.startsWith("video/")) {
+                Intent vi = new Intent(this, VideoPlayerActivity.class);
+                vi.setAction(Intent.ACTION_VIEW);
+                vi.setDataAndType(intent.getData(), mime);
+                vi.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivity(vi);
+                return;
+            }
+            pendingExternalAudioUri = intent.getData();
+        }
+    }
+
+    private boolean playPendingExternalAudioIfAny() {
+        if (pendingExternalAudioUri == null || musicService == null) return false;
+        Uri uri = pendingExternalAudioUri;
+        pendingExternalAudioUri = null;
+        try {
+            String name = "Audio externo";
+            android.database.Cursor c = getContentResolver().query(uri,
+                    new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null);
+            if (c != null) {
+                try {
+                    if (c.moveToFirst() && c.getString(0) != null && !c.getString(0).trim().isEmpty()) {
+                        name = c.getString(0).trim();
+                    }
+                } finally {
+                    c.close();
+                }
+            } else if (uri.getLastPathSegment() != null) {
+                name = uri.getLastPathSegment();
+            }
+            String cleanTitle = name.replaceAll("(?i)\\.(mp3|flac|m4a|aac|ogg|opus|wav|wma|ape|wv|aiff)$", "");
+            long tempId = -(Math.abs(uri.toString().hashCode()) + 1000L);
+            Song ext = new Song(tempId, cleanTitle, "Archivo externo", "Externo", "Sin género", -1L,
+                    "Externo", "", uri.toString(), uri, 0L, 0L, System.currentTimeMillis() / 1000L);
+            List<Song> one = new ArrayList<>();
+            one.add(ext);
+            musicService.playQueue(one, 0);
+            updateMiniPlayer();
+            Toast.makeText(this, "Reproduciendo: " + cleanTitle, Toast.LENGTH_SHORT).show();
+            return true;
+        } catch (Throwable t) {
+            Toast.makeText(this, "No se pudo abrir ese archivo de audio", Toast.LENGTH_SHORT).show();
+            return false;
+        }
+    }
+
     private void tryRestoreSessionIfReady() {
+        if (playPendingExternalAudioIfAny()) {
+            sessionRestoredOnce = true;
+            return;
+        }
         if (sessionRestoredOnce || musicService == null || songById.isEmpty()) return;
         sessionRestoredOnce = true;
         if (musicService.getCurrentSong() == null) {
@@ -3393,6 +3462,28 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         titleRow.addView(dlgTitle, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        dlgTranslateBtn = new TextView(this);
+        dlgTranslateBtn.setText("🌐 ES");
+        dlgTranslateBtn.setTextSize(11);
+        dlgTranslateBtn.setTypeface(null, Typeface.BOLD);
+        dlgTranslateBtn.setTextColor(cPrimary);
+        dlgTranslateBtn.setGravity(Gravity.CENTER);
+        dlgTranslateBtn.setPadding(dp(8), dp(8), dp(8), dp(8));
+        dlgTranslateBtn.setBackground(roundRect(cPrimarySoft, 14, 0, 0));
+        dlgTranslateBtn.setContentDescription("Traducir título al español (opcional)");
+        dlgTranslateBtn.setVisibility(View.GONE);
+        LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(38));
+        trLp.leftMargin = dp(6);
+        dlgTranslateBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (musicService != null && musicService.getCurrentSong() != null) {
+                    toggleTitleTranslationForPlayer(musicService.getCurrentSong());
+                }
+            }
+        });
+        titleRow.addView(dlgTranslateBtn, trLp);
+
         TextView dlgLyricsBtn = new TextView(this);
         dlgLyricsBtn.setText("📝");
         dlgLyricsBtn.setTextSize(18);
@@ -3430,6 +3521,21 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         });
         titleRow.addView(dlgRenameBtn, rnLp);
         root.addView(titleRow);
+
+        dlgTranslationTv = new TextView(this);
+        dlgTranslationTv.setTextSize(13);
+        dlgTranslationTv.setTypeface(null, Typeface.ITALIC);
+        dlgTranslationTv.setTextColor(cGreen);
+        dlgTranslationTv.setPadding(0, dp(3), 0, dp(2));
+        dlgTranslationTv.setVisibility(View.GONE);
+        dlgTranslationTv.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlgTranslationShown = false;
+                dlgTranslationTv.setVisibility(View.GONE);
+                if (dlgTranslateBtn != null) dlgTranslateBtn.setText("🌐 ES");
+            }
+        });
+        root.addView(dlgTranslationTv);
 
         dlgMeta = new TextView(this);
         dlgMeta.setTextSize(14);
@@ -3719,6 +3825,28 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         Song s = musicService.getCurrentSong();
         if (s == null) return;
         dlgTitle.setText(s.title);
+        if (dlgTranslateBtn != null && dlgTranslationTv != null) {
+            boolean showPill = prefs.isTitleTranslatorEnabled()
+                    && TitleTranslator.isStrictlyEnglishTitle(s.title, s.artist);
+            if (!showPill) {
+                dlgTranslateBtn.setVisibility(View.GONE);
+                dlgTranslationTv.setVisibility(View.GONE);
+                dlgTranslationSongId = -1L;
+                dlgTranslationShown = false;
+            } else {
+                dlgTranslateBtn.setVisibility(View.VISIBLE);
+                if (dlgTranslationSongId != s.id) {
+                    dlgTranslationSongId = s.id;
+                    dlgLastTranslationText = "";
+                    dlgTranslationShown = false;
+                    dlgTranslationTv.setVisibility(View.GONE);
+                    dlgTranslateBtn.setText("🌐 ES");
+                } else {
+                    dlgTranslateBtn.setText(dlgTranslationShown ? "ES ✓" : "🌐 ES");
+                    dlgTranslationTv.setVisibility(dlgTranslationShown && !dlgLastTranslationText.isEmpty() ? View.VISIBLE : View.GONE);
+                }
+            }
+        }
         String extTag = !s.extension.isEmpty() ? " · " + s.extension.toUpperCase(Locale.ROOT) : "";
         String engTag = musicService.isUsingVlcEngine() ? " · LibVLC" : "";
         String rgTag = "";
@@ -4461,6 +4589,88 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     }
 
     // ---- Menú de opciones estilo Google Files (⋮) para cada canción ----
+    private void toggleTitleTranslationForPlayer(final Song song) {
+        if (song == null || dlgTranslateBtn == null || dlgTranslationTv == null) return;
+        if (dlgTranslationSongId == song.id && dlgTranslationShown) {
+            dlgTranslationShown = false;
+            dlgTranslationTv.setVisibility(View.GONE);
+            dlgTranslateBtn.setText("🌐 ES");
+            return;
+        }
+        dlgTranslationSongId = song.id;
+        dlgTranslateBtn.setText("…");
+        TitleTranslator.translateTitleAsync(this, db, song, new TitleTranslator.Callback() {
+            @Override public void onResult(TitleTranslator.Result res) {
+                if (playerDialog == null || !playerDialog.isShowing() || dlgTranslationSongId != song.id) return;
+                String suffix = "local".equals(res.source) ? " (aprox. sin conexión)" : "";
+                dlgLastTranslationText = "ES · «" + res.translated + "»" + suffix;
+                dlgTranslationTv.setText(dlgLastTranslationText);
+                dlgTranslationTv.setVisibility(View.VISIBLE);
+                dlgTranslationShown = true;
+                dlgTranslateBtn.setText("ES ✓");
+            }
+        });
+    }
+
+    private void showTitleTranslationDialog(final Song song) {
+        if (song == null) return;
+        Toast.makeText(this, "Traduciendo título…", Toast.LENGTH_SHORT).show();
+        TitleTranslator.translateTitleAsync(this, db, song, new TitleTranslator.Callback() {
+            @Override public void onResult(TitleTranslator.Result res) {
+                final Dialog dlg = new Dialog(MainActivity.this);
+                dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+                LinearLayout box = new LinearLayout(MainActivity.this);
+                box.setOrientation(LinearLayout.VERTICAL);
+                box.setPadding(dp(20), dp(18), dp(20), dp(14));
+                box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+                TextView h = new TextView(MainActivity.this);
+                h.setText("🌐 Traducción del título (EN → ES)");
+                h.setTextSize(16);
+                h.setTypeface(null, Typeface.BOLD);
+                h.setTextColor(cText);
+                box.addView(h);
+
+                TextView orig = new TextView(MainActivity.this);
+                orig.setText(song.title);
+                orig.setTextSize(17);
+                orig.setTypeface(null, Typeface.BOLD);
+                orig.setTextColor(cText);
+                orig.setPadding(0, dp(10), 0, dp(4));
+                box.addView(orig);
+
+                TextView tr = new TextView(MainActivity.this);
+                tr.setText("ES · «" + res.translated + "»");
+                tr.setTextSize(16);
+                tr.setTypeface(null, Typeface.ITALIC);
+                tr.setTextColor(cGreen);
+                tr.setPadding(0, dp(2), 0, dp(8));
+                box.addView(tr);
+
+                String srcNote = "local".equals(res.source)
+                        ? "Traducción aproximada (sin conexión). El título y metadatos originales no se modifican."
+                        : "cache".equals(res.source)
+                        ? "Guardada localmente (funciona sin conexión). El título original no se modifica."
+                        : "Guardada para ver sin conexión la próxima vez. El título original no se modifica.";
+                TextView note = new TextView(MainActivity.this);
+                note.setText(srcNote);
+                note.setTextSize(11);
+                note.setTextColor(cTextMuted);
+                box.addView(note);
+
+                TextView ok = makeSmallPill("Cerrar", cPrimarySoft, cPrimary);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                lp.topMargin = dp(12);
+                ok.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { dlg.dismiss(); }
+                });
+                box.addView(ok, lp);
+                showRoundedDialog(dlg, box);
+            }
+        });
+    }
+
     private void showSongActionsDialog(final Song song) {
         if (song == null) return;
         final Dialog dlg = new Dialog(this);
@@ -4487,6 +4697,15 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         sub.setTextColor(cTextMuted);
         sub.setPadding(0, dp(3), 0, dp(12));
         box.addView(sub);
+
+        if (prefs.isTitleTranslatorEnabled() && TitleTranslator.isStrictlyEnglishTitle(song.title, song.artist)) {
+            box.addView(makeMenuRow("🌐  Traducir título (EN → ES)", cGreen, new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    dlg.dismiss();
+                    showTitleTranslationDialog(song);
+                }
+            }));
+        }
 
         box.addView(makeMenuRow(isMarked(song.id) ? "✓  Quitar marca" : "✓  Marcar para reproducir", cPrimary, new View.OnClickListener() {
             @Override
@@ -6804,7 +7023,21 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 showErrorLogDialog();
             }
         }));
-        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v3.7)", cText, new View.OnClickListener() {
+        final boolean trOn = prefs.isTitleTranslatorEnabled();
+        menu.addView(makeMenuRow(trOn ? "🌐  Traducir títulos en inglés: ACTIVO" : "🌐  Traducir títulos en inglés: APAGADO",
+                trOn ? cGreen : cTextMuted, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                prefs.setTitleTranslatorEnabled(!prefs.isTitleTranslatorEnabled());
+                Toast.makeText(MainActivity.this,
+                        prefs.isTitleTranslatorEnabled()
+                                ? "Botón «🌐 ES» activado para títulos en inglés"
+                                : "Botón «🌐 ES» desactivado",
+                        Toast.LENGTH_SHORT).show();
+                dlg.dismiss();
+                updatePlayerDialogContent();
+            }
+        }));
+        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v3.8)", cText, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 dlg.dismiss();
                 showAboutChangelogDialog();
@@ -6990,7 +7223,13 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     }
 
     private void showAboutChangelogDialog() {
-        String log = "v3.7 — Letras sincronizadas perfectas (Automática, Manual, Ajuste fino y Karaoke)\n"
+        String log = "v3.8 — Integración Android, Video Pro, Traductor EN→ES y APK ligero por ABI\n"
+                + "• Abrir archivos externos (ACTION_VIEW): toca cualquier audio o video desde Files, WhatsApp o Telegram para abrirlo directo aquí.\n"
+                + "• Traductor opcional EN→ES bajo demanda («🌐 ES»): aparece solo en títulos estrictamente en inglés; conserva intactos título original, artista, álbum y letra; caché SQLite + glosario offline.\n"
+                + "• Video Pro: Picture-in-Picture (PiP automático y botón ⧉), doble toque ±10 s, bloqueo táctil 🔒, mantén pulsado 2x, tamaño y sincronía ms de subtítulos.\n"
+                + "• LibVLC actualizado a AAudio en Android 9+ (menor latencia), widget con carátula y APK separado por arquitectura (arm64 ~21 MB, casi la mitad de peso).\n"
+                + "• Higiene técnica: AppExecutors acotado, network_security_config.xml y etiqueta honesta «Panor.».\n\n"
+                + "v3.7 — Letras sincronizadas perfectas (Automática, Manual, Ajuste fino y Karaoke)\n"
                 + "• Ajuste fino de sincronía por canción (−100 / −10 / 0 ms / +10 / +100 ms), en vivo y guardado para siempre.\n"
                 + "• Letra automática en LRCLIB al reproducir (elige la versión que mejor coincide en duración, muestra cuál eligió y la guarda offline).\n"
                 + "• Prioridad clara y etiqueta de origen: Manual, Incrustada (MP3 SYLT/USLT) o Automática (LRCLIB).\n"

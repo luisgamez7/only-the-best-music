@@ -521,4 +521,29 @@ public class Prefs {
         int clamped = Math.max(13, Math.min(34, spSize));
         sp.edit().putInt("lyrics_font_size_sp", clamped).apply();
     }
+
+    // ---- Traductor opcional de títulos EN → ES y subtítulos de video (v3.8) ----
+    public boolean isTitleTranslatorEnabled() {
+        return sp.getBoolean("title_translator_enabled", true);
+    }
+
+    public void setTitleTranslatorEnabled(boolean enabled) {
+        sp.edit().putBoolean("title_translator_enabled", enabled).apply();
+    }
+
+    public int getVideoSubFontSizeSp() {
+        return sp.getInt("video_sub_size_sp", 17);
+    }
+
+    public void setVideoSubFontSizeSp(int spSize) {
+        sp.edit().putInt("video_sub_size_sp", Math.max(12, Math.min(32, spSize))).apply();
+    }
+
+    public int getVideoSubDelayMs() {
+        return sp.getInt("video_sub_delay_ms", 0);
+    }
+
+    public void setVideoSubDelayMs(int ms) {
+        sp.edit().putInt("video_sub_delay_ms", Math.max(-30000, Math.min(30000, ms))).apply();
+    }
 }

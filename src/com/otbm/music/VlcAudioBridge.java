@@ -52,7 +52,7 @@ public class VlcAudioBridge {
             ArrayList<String> opts = new ArrayList<>();
             opts.add("--no-video");
             opts.add("--audio-resampler=soxr");
-            opts.add("--aout=opensles");
+            opts.add(android.os.Build.VERSION.SDK_INT >= 28 ? "--aout=aaudio" : "--aout=opensles");
             opts.add("--file-caching=300");
             opts.add("--network-caching=1000");
             opts.add("--no-sub-autodetect-file");

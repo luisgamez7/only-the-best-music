@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Permite HTTP solo para compatibilidad con radios por internet, DLNA/UPnP, FTP y control Wi-Fi local. -->
+    <!-- Las APIs principales (GitHub, LRCLIB, iTunes, OpenSubtitles, MyMemory) siempre usan HTTPS. -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

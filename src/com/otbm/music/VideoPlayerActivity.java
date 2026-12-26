@@ -108,8 +108,26 @@ public class VideoPlayerActivity extends Activity implements SurfaceHolder.Callb
     private ScaleGestureDetector scaleDetector;
     private float downX, downY, startBright, lastTouchX, lastTouchY;
     private int startVol, startSeekMs, gestureMode = 0; // 0=none,1=bright,2=vol,3=seek,4=pan
+    // v3.8: bloqueo táctil, doble toque ±10s, velocidad 2x manteniendo pulsado y PiP
+    private boolean screenLocked = false;
+    private TextView unlockBtn;
+    private long lastTapMs = 0L;
+    private float lastTapX = 0f;
+    private boolean hold2xActive = false;
+    private float preHoldSpeed = 1.0f;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable hold2xTask = new Runnable() {
+        @Override public void run() {
+            if (!screenLocked && gestureMode == 0 && player != null && isPrepared && player.isPlaying()) {
+                hold2xActive = true;
+                preHoldSpeed = playbackSpeed;
+                applyTempSpeed(2.0f);
+                gestureHud.setText("⏩ 2.0x (mantén pulsado)");
+                gestureHud.setVisibility(View.VISIBLE);
+            }
+        }
+    };
     private ServerSocket castServer;
     private volatile boolean castRunning = false;
 
@@ -150,7 +168,12 @@ public class VideoPlayerActivity extends Activity implements SurfaceHolder.Callb
         if (p != null) videoPath = p;
         String u = i.getStringExtra("uri");
         if (u != null && !u.isEmpty()) videoUri = Uri.parse(u);
-        else if (i.getData() != null) videoUri = i.getData();
+        else if (i.getData() != null) {
+            videoUri = i.getData();
+            if ("Video".equals(videoTitle) && videoUri.getLastPathSegment() != null) {
+                videoTitle = videoUri.getLastPathSegment();
+            }
+        }
 
         playbackSpeed = prefs.getPlaybackSpeed();
 
@@ -312,7 +335,7 @@ public class VideoPlayerActivity extends Activity implements SurfaceHolder.Callb
         });
         chipRow.addView(rotBtn, gapLeft(6));
 
-        mode360Btn = makePill("360°", 0x33FFFFFF);
+        mode360Btn = makePill("Panor.", 0x33FFFFFF);
         mode360Btn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 toggle360Mode();
@@ -349,6 +372,25 @@ public class VideoPlayerActivity extends Activity implements SurfaceHolder.Callb
             }
         });
         chipRow.addView(speedBtn, gapLeft(6));
+
+        TextView pipBtn = makePill("⧉ PiP", 0x33FFFFFF);
+        pipBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                enterPipSafely();
+            }
+        });
+        chipRow.addView(pipBtn, gapLeft(6));
+
+        TextView lockBtn = makePill("🔒", 0x33FFFFFF);
+        lockBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                screenLocked = true;
+                setControlsVisible(false);
+                if (unlockBtn != null) unlockBtn.setVisibility(View.VISIBLE);
+                Toast.makeText(VideoPlayerActivity.this, "Pantalla bloqueada", Toast.LENGTH_SHORT).show();
+            }
+        });
+        chipRow.addView(lockBtn, gapLeft(6));
         bottomBar.addView(chipRow, crLp);
 
         // SeekBar + tiempos
@@ -452,11 +494,40 @@ public class VideoPlayerActivity extends Activity implements SurfaceHolder.Callb
             }
         });
 
+        unlockBtn = makePill("🔓 Desbloquear", 0xCC111418);
+        unlockBtn.setPadding(dp(16), dp(10), dp(16), dp(10));
+        unlockBtn.setVisibility(View.GONE);
+        unlockBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                screenLocked = false;
+                unlockBtn.setVisibility(View.GONE);
+                setControlsVisible(true);
+                scheduleHide();
+            }
+        });
+        FrameLayout.LayoutParams ulLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.START);
+        ulLp.topMargin = dp(24);
+        ulLp.leftMargin = dp(20);
+        rootFrame.addView(unlockBtn, ulLp);
+
         setContentView(rootFrame);
         scheduleHide();
     }
 
     private void handleTouchGesture(MotionEvent ev) {
+        if (screenLocked) {
+            if (ev.getActionMasked() == MotionEvent.ACTION_UP && unlockBtn != null) {
+                unlockBtn.setVisibility(View.VISIBLE);
+                handler.postDelayed(new Runnable() {
+                    @Override public void run() {
+                        if (screenLocked && unlockBtn != null) unlockBtn.setVisibility(View.GONE);
+                    }
+                }, 2500);
+            }
+            return;
+        }
         int w = Math.max(1, rootFrame.getWidth());
         int h = Math.max(1, rootFrame.getHeight());
         int action = ev.getActionMasked();
@@ -470,9 +541,15 @@ public class VideoPlayerActivity extends Activity implements SurfaceHolder.Callb
             startBright = lp.screenBrightness < 0 ? 0.5f : lp.screenBrightness;
             startVol = audioManager != null ? audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) : 0;
             startSeekMs = (player != null && isPrepared) ? player.getCurrentPosition() : 0;
+            handler.removeCallbacks(hold2xTask);
+            handler.postDelayed(hold2xTask, 520);
         } else if (action == MotionEvent.ACTION_MOVE) {
             float dx = ev.getX() - downX;
             float dy = ev.getY() - downY;
+            if (Math.abs(dx) > dp(14) || Math.abs(dy) > dp(14)) {
+                handler.removeCallbacks(hold2xTask);
+            }
+            if (hold2xActive) return;
             if (gestureMode == 0 && (Math.abs(dx) > dp(16) || Math.abs(dy) > dp(16))) {
                 if (mode360 || zoomScale > 1.05f) {
                     gestureMode = 4;
@@ -510,12 +587,88 @@ public class VideoPlayerActivity extends Activity implements SurfaceHolder.Callb
             lastTouchX = ev.getX();
             lastTouchY = ev.getY();
         } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            handler.removeCallbacks(hold2xTask);
+            if (hold2xActive) {
+                hold2xActive = false;
+                applyTempSpeed(preHoldSpeed);
+                gestureHud.setVisibility(View.GONE);
+                gestureMode = 0;
+                return;
+            }
             gestureHud.setVisibility(View.GONE);
-            if (gestureMode == 0) {
-                setControlsVisible(!controlsVisible);
-                if (controlsVisible) scheduleHide();
+            if (gestureMode == 0 && action == MotionEvent.ACTION_UP) {
+                long now = System.currentTimeMillis();
+                if (now - lastTapMs < 300 && Math.abs(downX - lastTapX) < w * 0.35f
+                        && player != null && isPrepared) {
+                    int dur = Math.max(1, player.getDuration());
+                    boolean forward = downX >= w / 2f;
+                    int delta = forward ? 10000 : -10000;
+                    int target = Math.max(0, Math.min(dur, player.getCurrentPosition() + delta));
+                    player.seekTo(target);
+                    gestureHud.setText(forward ? "⏩ +10s" : "⏪ −10s");
+                    gestureHud.setVisibility(View.VISIBLE);
+                    handler.postDelayed(new Runnable() {
+                        @Override public void run() {
+                            if (!hold2xActive && gestureHud != null) gestureHud.setVisibility(View.GONE);
+                        }
+                    }, 650);
+                    lastTapMs = 0L;
+                } else {
+                    lastTapMs = now;
+                    lastTapX = downX;
+                    setControlsVisible(!controlsVisible);
+                    if (controlsVisible) scheduleHide();
+                }
             }
             gestureMode = 0;
+        }
+    }
+
+    private void applyTempSpeed(float spd) {
+        if (player == null || !isPrepared || Build.VERSION.SDK_INT < 23) return;
+        try {
+            PlaybackParams pp = player.getPlaybackParams();
+            pp.setSpeed(spd);
+            player.setPlaybackParams(pp);
+        } catch (Throwable ignored) {}
+    }
+
+    private void enterPipSafely() {
+        if (Build.VERSION.SDK_INT < 26) {
+            Toast.makeText(this, "PiP requiere Android 8.0+", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            android.app.PictureInPictureParams.Builder b = new android.app.PictureInPictureParams.Builder();
+            if (videoW > 0 && videoH > 0) {
+                int rw = Math.max(1, videoW);
+                int rh = Math.max(1, videoH);
+                float ratio = rw / (float) rh;
+                if (ratio < 0.42f) { rw = 42; rh = 100; }
+                else if (ratio > 2.38f) { rw = 238; rh = 100; }
+                b.setAspectRatio(new android.util.Rational(rw, rh));
+            }
+            setControlsVisible(false);
+            enterPictureInPictureMode(b.build());
+        } catch (Throwable t) {
+            Toast.makeText(this, "PiP no disponible en este equipo", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (Build.VERSION.SDK_INT >= 26 && player != null && isPrepared && player.isPlaying() && !isFinishing()) {
+            enterPipSafely();
+        }
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode, android.content.res.Configuration newConfig) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
+        if (isInPictureInPictureMode) {
+            setControlsVisible(false);
+            if (unlockBtn != null) unlockBtn.setVisibility(View.GONE);
         }
     }
 
@@ -718,7 +871,8 @@ public class VideoPlayerActivity extends Activity implements SurfaceHolder.Callb
             totTimeTv.setText(fmtMs(dur));
         }
         if (!externalSubs.isEmpty()) {
-            String txt = SubtitleParser.getTextAt(externalSubs, pos + prefs.getAudioDelayMs());
+            subtitleTv.setTextSize(prefs.getVideoSubFontSizeSp());
+            String txt = SubtitleParser.getTextAt(externalSubs, pos + prefs.getVideoSubDelayMs() + prefs.getAudioDelayMs());
             if (!txt.isEmpty()) {
                 subtitleTv.setText(txt);
                 subtitleTv.setVisibility(View.VISIBLE);
@@ -755,6 +909,51 @@ public class VideoPlayerActivity extends Activity implements SurfaceHolder.Callb
         t.setTypeface(null, Typeface.BOLD);
         t.setPadding(0, 0, 0, dp(10));
         box.addView(t);
+
+        // Ajuste rápido de tamaño y sincronía de subtítulos
+        final TextView subStatus = new TextView(this);
+        subStatus.setTextColor(0xFF9AA0A6);
+        subStatus.setTextSize(12);
+        subStatus.setPadding(0, 0, 0, dp(6));
+        final Runnable refreshSubStatus = new Runnable() {
+            @Override public void run() {
+                int ms = prefs.getVideoSubDelayMs();
+                subStatus.setText("Tamaño: " + prefs.getVideoSubFontSizeSp() + " sp  ·  Sincronía: "
+                        + (ms > 0 ? "+" : "") + ms + " ms");
+            }
+        };
+        refreshSubStatus.run();
+        box.addView(subStatus);
+
+        LinearLayout adjRow = new LinearLayout(this);
+        adjRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams arLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        arLp.bottomMargin = dp(10);
+        String[] labels = {"A−", "A+", "−100", "0ms", "+100"};
+        final int[] acts = {-2, 2, -100, 0, 100};
+        for (int k = 0; k < labels.length; k++) {
+            final int idx = k;
+            TextView b = makePill(labels[k], 0xFF2D3540);
+            b.setGravity(Gravity.CENTER);
+            b.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (idx < 2) {
+                        prefs.setVideoSubFontSizeSp(prefs.getVideoSubFontSizeSp() + acts[idx]);
+                        subtitleTv.setTextSize(prefs.getVideoSubFontSizeSp());
+                    } else if (acts[idx] == 0) {
+                        prefs.setVideoSubDelayMs(0);
+                    } else {
+                        prefs.setVideoSubDelayMs(prefs.getVideoSubDelayMs() + acts[idx]);
+                    }
+                    refreshSubStatus.run();
+                }
+            });
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (k < labels.length - 1) blp.rightMargin = dp(5);
+            adjRow.addView(b, blp);
+        }
+        box.addView(adjRow, arLp);
 
         box.addView(makeDlgBtn("🌐  Descargar subtítulos en internet…", 0xFF137333, new View.OnClickListener() {
             @Override public void onClick(View v) {
