@@ -475,4 +475,21 @@ public class Prefs {
     public void setAutoEqSongGenreEnabled(boolean enabled) {
         sp.edit().putBoolean("auto_eq_song_genre", enabled).apply();
     }
+
+    // ---- Copia de seguridad automática diaria (1 archivo rotativo ~10-200 KB) (v3.5 — Bloque 5) ----
+    public boolean isAutoBackupEnabled() {
+        return sp.getBoolean("auto_backup_enabled", true);
+    }
+
+    public void setAutoBackupEnabled(boolean enabled) {
+        sp.edit().putBoolean("auto_backup_enabled", enabled).apply();
+    }
+
+    public long getLastAutoBackupMs() {
+        return sp.getLong("last_auto_backup_ms", 0L);
+    }
+
+    public void setLastAutoBackupMs(long ts) {
+        sp.edit().putLong("last_auto_backup_ms", ts).apply();
+    }
 }

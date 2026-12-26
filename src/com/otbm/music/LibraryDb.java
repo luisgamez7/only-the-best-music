@@ -301,14 +301,13 @@ public class LibraryDb extends SQLiteOpenHelper {
         long now = System.currentTimeMillis();
         try {
             SQLiteDatabase db = getWritableDatabase();
-            db.execSQL("DELETE FROM history WHERE song_id=?", new Object[]{songId});
             ContentValues h = new ContentValues();
             h.put("song_id", songId);
             h.put("played_at", now);
             db.insert("history", null, h);
-            // Conserva los últimos 150 elementos del historial
+            // Conserva los últimos 5.000 eventos (~150 KB) para estadísticas del mes y del año
             db.execSQL("DELETE FROM history WHERE row_id NOT IN "
-                    + "(SELECT row_id FROM history ORDER BY played_at DESC LIMIT 150)");
+                    + "(SELECT row_id FROM history ORDER BY played_at DESC LIMIT 5000)");
             db.execSQL("UPDATE songs SET play_count = play_count + 1, last_played_at = ? WHERE id = ?",
                     new Object[]{now, songId});
         } catch (Exception ignored) {}
@@ -319,7 +318,8 @@ public class LibraryDb extends SQLiteOpenHelper {
         Cursor c = null;
         try {
             SQLiteDatabase db = getReadableDatabase();
-            c = db.rawQuery("SELECT song_id, played_at FROM history ORDER BY played_at DESC LIMIT ?",
+            c = db.rawQuery("SELECT song_id, MAX(played_at) AS lp FROM history "
+                    + "GROUP BY song_id ORDER BY lp DESC LIMIT ?",
                     new String[]{String.valueOf(limit)});
             while (c.moveToNext()) {
                 list.add(new HistoryEntry(c.getLong(0), c.getLong(1)));
@@ -849,6 +849,91 @@ public class LibraryDb extends SQLiteOpenHelper {
                 getWritableDatabase().update("songs", cv, "id=?", new String[]{String.valueOf(songId)});
             }
         } catch (Exception ignored) {}
+    }
+
+    // ---- Estadísticas detalladas (Mes / Año / Todo) y respaldo de marcadores (v3.5 — Bloque 5) ----
+    public static class ArtistStat {
+        public final String artist;
+        public final int plays;
+        public final long listenMs;
+        public ArtistStat(String artist, int plays, long listenMs) {
+            this.artist = artist;
+            this.plays = plays;
+            this.listenMs = listenMs;
+        }
+    }
+
+    public static class ListeningStats {
+        public int totalPlays;
+        public long totalListenMs;
+        public List<TopPlayedEntry> topSongs = new ArrayList<>();
+        public List<ArtistStat> topArtists = new ArrayList<>();
+    }
+
+    public ListeningStats computeListeningStats(long sinceMs) {
+        ListeningStats st = new ListeningStats();
+        Cursor c = null;
+        try {
+            SQLiteDatabase db = getReadableDatabase();
+            String sql = "SELECT h.song_id, COUNT(*), COALESCE(s.duration_ms, 0), COALESCE(s.artist, 'Artista desconocido') "
+                    + "FROM history h LEFT JOIN songs s ON h.song_id = s.id "
+                    + "WHERE h.played_at >= ? GROUP BY h.song_id ORDER BY COUNT(*) DESC";
+            c = db.rawQuery(sql, new String[]{String.valueOf(Math.max(0L, sinceMs))});
+            Map<String, long[]> artistTotals = new HashMap<>();
+            while (c.moveToNext()) {
+                long songId = c.getLong(0);
+                int cnt = c.getInt(1);
+                long dur = c.getLong(2);
+                String artist = c.getString(3);
+                if (artist == null || artist.trim().isEmpty()) artist = "Artista desconocido";
+                st.totalPlays += cnt;
+                long ms = cnt * Math.max(0L, dur);
+                st.totalListenMs += ms;
+                if (st.topSongs.size() < 10) {
+                    st.topSongs.add(new TopPlayedEntry(songId, cnt));
+                }
+                long[] acc = artistTotals.get(artist);
+                if (acc == null) {
+                    acc = new long[]{0, 0};
+                    artistTotals.put(artist, acc);
+                }
+                acc[0] += cnt;
+                acc[1] += ms;
+            }
+            List<ArtistStat> aList = new ArrayList<>();
+            for (Map.Entry<String, long[]> e : artistTotals.entrySet()) {
+                aList.add(new ArtistStat(e.getKey(), (int) e.getValue()[0], e.getValue()[1]));
+            }
+            java.util.Collections.sort(aList, new java.util.Comparator<ArtistStat>() {
+                @Override public int compare(ArtistStat a, ArtistStat b) {
+                    return Integer.compare(b.plays, a.plays);
+                }
+            });
+            for (int i = 0; i < Math.min(5, aList.size()); i++) {
+                st.topArtists.add(aList.get(i));
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return st;
+    }
+
+    public List<BookmarkItem> loadAllBookmarks() {
+        List<BookmarkItem> res = new ArrayList<>();
+        Cursor c = null;
+        try {
+            SQLiteDatabase db = getReadableDatabase();
+            createBookmarksTable(db);
+            c = db.rawQuery("SELECT id, song_id, pos_ms, note, created_at FROM bookmarks ORDER BY created_at ASC", null);
+            while (c.moveToNext()) {
+                res.add(new BookmarkItem(c.getLong(0), c.getLong(1), c.getInt(2), c.getString(3), c.getLong(4)));
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return res;
     }
 
     public static long getDatabaseSizeBytes(Context ctx) {

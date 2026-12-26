@@ -912,6 +912,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     }
 
     private void loadSongsFromDevice() {
+        BackupManager.maybeRunDailyAutoBackup(this, prefs, db);
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -5903,16 +5904,22 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 checkForUpdatesOnGitHub();
             }
         }));
-        menu.addView(makeMenuRow("📊  Estadísticas y más escuchadas", cPrimary, new View.OnClickListener() {
+        menu.addView(makeMenuRow("📊  Estadísticas y más escuchadas (Mes / Año)", cPrimary, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 dlg.dismiss();
-                showLibraryStatsDialog();
+                showListeningStatsDialog(0);
             }
         }));
         menu.addView(makeMenuRow("🩺  Diagnóstico del teléfono y caché", cText, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 dlg.dismiss();
                 showDiagnosticsDialog();
+            }
+        }));
+        menu.addView(makeMenuRow("♻  Copia automática y restauración (1 toque)", cGreen, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                showAutoBackupDialog();
             }
         }));
         menu.addView(makeMenuRow("💾  Exportar copia de seguridad (.json)", cText, new View.OnClickListener() {
@@ -5933,7 +5940,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 showErrorLogDialog();
             }
         }));
-        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v2.7)", cText, new View.OnClickListener() {
+        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v3.5)", cText, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 dlg.dismiss();
                 showAboutChangelogDialog();
@@ -6119,7 +6126,11 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     }
 
     private void showAboutChangelogDialog() {
-        String log = "v3.4 — Bloque 4: Huella de audio, etiquetas en lote, fundidos y sync Wi-Fi\n"
+        String log = "v3.5 — Bloque 5: Estadísticas, listas inteligentes y copia automática\n"
+                + "• Estadísticas de escucha del mes (30d), del año (365d) y total: horas, reproducciones, Top 5 artistas y Top 10 canciones tocables.\n"
+                + "• Listas inteligentes automáticas: más escuchadas, olvidadas (+30 días), con letra, nuevas del mes, sin carátula y por década.\n"
+                + "• Copia de seguridad automática rotativa (1 solo archivo de ~10–200 KB) y restauración con un toque.\n\n"
+                + "v3.4 — Bloque 4: Huella de audio, etiquetas en lote, fundidos y sync Wi-Fi\n"
                 + "• Detector de duplicados por huella de audio real (caza copias con otro nombre/calidad).\n"
                 + "• Editor de etiquetas en lote para MP3, FLAC (Vorbis Comment) y M4A.\n"
                 + "• Recortador con fundido de entrada y salida suave (0–5 s) para tonos perfectos.\n"
@@ -6390,22 +6401,35 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         sub.setPadding(0, dp(3), 0, dp(12));
         box.addView(sub);
 
-        box.addView(makeMenuRow("👯  Buscar canciones duplicadas", cPrimary, new View.OnClickListener() {
+        ScrollView sv = new ScrollView(this);
+        LinearLayout menu = new LinearLayout(this);
+        menu.setOrientation(LinearLayout.VERTICAL);
+
+        menu.addView(makeMenuRow("📊  Estadísticas de escucha (Mes / Año)", cPrimary, new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); showListeningStatsDialog(0); }
+        }));
+        menu.addView(makeMenuRow("🧠  Listas inteligentes automáticas", cGreen, new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); showSmartPlaylistsDialog(); }
+        }));
+        menu.addView(makeMenuRow("♻  Copia automática (1 toque)", cPrimary, new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); showAutoBackupDialog(); }
+        }));
+        menu.addView(makeMenuRow("👯  Buscar canciones duplicadas", cPrimary, new View.OnClickListener() {
             @Override public void onClick(View v) { dlg.dismiss(); showDuplicatesDialog(); }
         }));
-        box.addView(makeMenuRow("✨  Limpiar nombres «basura»", cGreen, new View.OnClickListener() {
+        menu.addView(makeMenuRow("✨  Limpiar nombres «basura»", cGreen, new View.OnClickListener() {
             @Override public void onClick(View v) { dlg.dismiss(); showCleanNamesDialog(); }
         }));
-        box.addView(makeMenuRow("🩺  Salud de tu biblioteca", cText, new View.OnClickListener() {
+        menu.addView(makeMenuRow("🩺  Salud de tu biblioteca", cText, new View.OnClickListener() {
             @Override public void onClick(View v) { dlg.dismiss(); showHealthScanDialog(); }
         }));
-        box.addView(makeMenuRow("🗂  Auto-organizar en carpetas", cText, new View.OnClickListener() {
+        menu.addView(makeMenuRow("🗂  Auto-organizar en carpetas", cText, new View.OnClickListener() {
             @Override public void onClick(View v) { dlg.dismiss(); showAutoOrganizeDialog(); }
         }));
-        box.addView(makeMenuRow("🚗  Modo Auto / Caminar (botones gigantes)", cPrimary, new View.OnClickListener() {
+        menu.addView(makeMenuRow("🚗  Modo Auto / Caminar (botones gigantes)", cPrimary, new View.OnClickListener() {
             @Override public void onClick(View v) { dlg.dismiss(); openCarModeDialog(); }
         }));
-        box.addView(makeMenuRow("✂  Recortar / Tono de llamada (canción actual)", cGreen, new View.OnClickListener() {
+        menu.addView(makeMenuRow("✂  Recortar / Tono de llamada (canción actual)", cGreen, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 dlg.dismiss();
                 if (musicService != null && musicService.getCurrentSong() != null) {
@@ -6415,24 +6439,28 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 }
             }
         }));
-        box.addView(makeMenuRow("📊  Analizar volumen (ReplayGain)", cPrimary, new View.OnClickListener() {
+        menu.addView(makeMenuRow("📊  Analizar volumen (ReplayGain)", cPrimary, new View.OnClickListener() {
             @Override public void onClick(View v) { dlg.dismiss(); showReplayGainScanDialog(); }
         }));
-        box.addView(makeMenuRow("📝  Indexar letras (buscar por frase)", cGreen, new View.OnClickListener() {
+        menu.addView(makeMenuRow("📝  Indexar letras (buscar por frase)", cGreen, new View.OnClickListener() {
             @Override public void onClick(View v) { dlg.dismiss(); showIndexLyricsDialog(); }
         }));
-        box.addView(makeMenuRow("🖼  Buscar carátulas faltantes", cPrimary, new View.OnClickListener() {
+        menu.addView(makeMenuRow("🖼  Buscar carátulas faltantes", cPrimary, new View.OnClickListener() {
             @Override public void onClick(View v) { dlg.dismiss(); showMissingCoversWizard(); }
         }));
-        box.addView(makeMenuRow("🎧  Duplicados por huella de audio", cPrimary, new View.OnClickListener() {
+        menu.addView(makeMenuRow("🎧  Duplicados por huella de audio", cPrimary, new View.OnClickListener() {
             @Override public void onClick(View v) { dlg.dismiss(); showAudioFingerprintDuplicatesDialog(); }
         }));
-        box.addView(makeMenuRow("🏷  Editar etiquetas en lote (MP3/FLAC/M4A)", cGreen, new View.OnClickListener() {
+        menu.addView(makeMenuRow("🏷  Editar etiquetas en lote (MP3/FLAC/M4A)", cGreen, new View.OnClickListener() {
             @Override public void onClick(View v) { dlg.dismiss(); showBatchTagEditorDialog(getMarkedSongs()); }
         }));
-        box.addView(makeMenuRow("🔄  Sincronizar canciones nuevas por Wi-Fi", cText, new View.OnClickListener() {
+        menu.addView(makeMenuRow("🔄  Sincronizar canciones nuevas por Wi-Fi", cText, new View.OnClickListener() {
             @Override public void onClick(View v) { dlg.dismiss(); showWifiSyncDialog(); }
         }));
+
+        sv.addView(menu);
+        int maxH = Math.min((int) (getResources().getDisplayMetrics().heightPixels * 0.62f), dp(460));
+        box.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxH));
 
         TextView close = new TextView(this);
         close.setText("Cerrar");
@@ -7897,6 +7925,521 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             carMarkBtn.setBackground(roundRect(mk ? Color.parseColor("#1D3D2B") : Color.parseColor("#1E242C"),
                     26, mk ? Color.parseColor("#81C995") : Color.parseColor("#303842"), Math.max(1, dp(1))));
         }
+    }
+
+    // ---- v3.5 (Bloque 5): Estadísticas (Mes/Año/Todo), Listas Inteligentes y Copia Automática ----
+    private void showListeningStatsDialog(final int windowMode) {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(18), dp(18), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView t = new TextView(this);
+        t.setText("📊 Estadísticas de escucha");
+        t.setTextSize(18);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(cText);
+        box.addView(t);
+
+        // Selector Mes / Año / Todo
+        LinearLayout chips = new LinearLayout(this);
+        chips.setOrientation(LinearLayout.HORIZONTAL);
+        chips.setPadding(0, dp(10), 0, dp(10));
+        String[] labels = new String[]{"Mes (30d)", "Año (365d)", "Todo"};
+        for (int i = 0; i < labels.length; i++) {
+            final int mode = i;
+            TextView ch = new TextView(this);
+            ch.setText(labels[i]);
+            ch.setTextSize(12);
+            ch.setTypeface(null, Typeface.BOLD);
+            ch.setGravity(Gravity.CENTER);
+            ch.setPadding(dp(10), dp(7), dp(10), dp(7));
+            boolean sel = (windowMode == mode);
+            ch.setTextColor(sel ? Color.WHITE : cText);
+            ch.setBackground(roundRect(sel ? cPrimary : cBg, 14, sel ? cPrimary : cBorder, Math.max(1, dp(0.75f))));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.rightMargin = (i < 2) ? dp(6) : 0;
+            ch.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (mode == windowMode) return;
+                    dlg.dismiss();
+                    showListeningStatsDialog(mode);
+                }
+            });
+            chips.addView(ch, lp);
+        }
+        box.addView(chips);
+
+        long nowMs = System.currentTimeMillis();
+        long sinceMs = 0L;
+        String periodLabel = "Todo el historial";
+        if (windowMode == 0) {
+            sinceMs = nowMs - 30L * 24L * 60L * 60L * 1000L;
+            periodLabel = "Últimos 30 días";
+        } else if (windowMode == 1) {
+            sinceMs = nowMs - 365L * 24L * 60L * 60L * 1000L;
+            periodLabel = "Últimos 365 días";
+        }
+        final LibraryDb.ListeningStats st = db.computeListeningStats(sinceMs);
+
+        long listenHrs = st.totalListenMs / 3600000L;
+        long listenMins = (st.totalListenMs % 3600000L) / 60000L;
+
+        LinearLayout summaryCard = new LinearLayout(this);
+        summaryCard.setOrientation(LinearLayout.VERTICAL);
+        summaryCard.setPadding(dp(12), dp(10), dp(12), dp(10));
+        summaryCard.setBackground(roundRect(cBg, 12, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView sMain = new TextView(this);
+        sMain.setText("⏱ " + listenHrs + " h " + listenMins + " min  ·  ▶ " + st.totalPlays + (st.totalPlays == 1 ? " reproducción" : " reproducciones"));
+        sMain.setTextSize(14);
+        sMain.setTypeface(null, Typeface.BOLD);
+        sMain.setTextColor(cText);
+        summaryCard.addView(sMain);
+
+        TextView sSub = new TextView(this);
+        sSub.setText(periodLabel + " · " + rawDeviceSongs.size() + " canciones · " + markedIds.size() + " marcadas ✓");
+        sSub.setTextSize(11);
+        sSub.setTextColor(cTextMuted);
+        sSub.setPadding(0, dp(3), 0, 0);
+        summaryCard.addView(sSub);
+        box.addView(summaryCard);
+
+        ScrollView sv = new ScrollView(this);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(0, dp(10), 0, dp(6));
+
+        // Top 5 Artistas
+        TextView hArt = new TextView(this);
+        hArt.setText("🎤 Artistas favoritos");
+        hArt.setTextSize(13);
+        hArt.setTypeface(null, Typeface.BOLD);
+        hArt.setTextColor(cPrimary);
+        hArt.setPadding(0, dp(2), 0, dp(6));
+        body.addView(hArt);
+
+        if (st.topArtists.isEmpty()) {
+            TextView emptyA = new TextView(this);
+            emptyA.setText("Todavía no hay suficientes reproducciones en este período.");
+            emptyA.setTextSize(12);
+            emptyA.setTextColor(cTextMuted);
+            emptyA.setPadding(0, 0, 0, dp(10));
+            body.addView(emptyA);
+        } else {
+            int rank = 1;
+            for (LibraryDb.ArtistStat as : st.topArtists) {
+                long am = Math.max(1L, as.listenMs / 60000L);
+                TextView row = new TextView(this);
+                row.setText(rank++ + ". " + as.artist + "  —  " + as.plays + "x (" + am + " min)");
+                row.setTextSize(13);
+                row.setTextColor(cText);
+                row.setPadding(dp(4), dp(4), dp(4), dp(4));
+                body.addView(row);
+            }
+        }
+
+        // Top 10 Canciones (tocables para reproducir!)
+        TextView hSongs = new TextView(this);
+        hSongs.setText("🔥 Top canciones (toca para escuchar)");
+        hSongs.setTextSize(13);
+        hSongs.setTypeface(null, Typeface.BOLD);
+        hSongs.setTextColor(cGreen);
+        hSongs.setPadding(0, dp(12), 0, dp(6));
+        body.addView(hSongs);
+
+        final List<Song> topSongList = new ArrayList<>();
+        for (LibraryDb.TopPlayedEntry tp : st.topSongs) {
+            Song sg = songById.get(tp.songId);
+            if (sg != null) topSongList.add(sg);
+        }
+        if (topSongList.isEmpty()) {
+            TextView emptyS = new TextView(this);
+            emptyS.setText("Escucha algunas canciones para ver tu ranking real aquí.");
+            emptyS.setTextSize(12);
+            emptyS.setTextColor(cTextMuted);
+            body.addView(emptyS);
+        } else {
+            int rank = 1;
+            for (final LibraryDb.TopPlayedEntry tp : st.topSongs) {
+                final Song sg = songById.get(tp.songId);
+                if (sg == null) continue;
+                final int idx = topSongList.indexOf(sg);
+                TextView row = new TextView(this);
+                row.setText(rank++ + ". " + sg.title + "  (" + tp.playCount + (tp.playCount == 1 ? " vez)" : " veces)"));
+                row.setTextSize(13);
+                row.setTextColor(cText);
+                row.setPadding(dp(10), dp(9), dp(10), dp(9));
+                row.setBackground(roundRect(cBg, 10, cBorder, Math.max(1, dp(0.6f))));
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rlp.bottomMargin = dp(6);
+                row.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        if (musicService != null && idx >= 0) {
+                            musicService.playQueue(new ArrayList<>(topSongList), idx);
+                            updateMiniPlayer();
+                            dlg.dismiss();
+                            Toast.makeText(MainActivity.this, "Reproduciendo Top: " + sg.title, Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                });
+                body.addView(row, rlp);
+            }
+        }
+
+        sv.addView(body);
+        int maxH = Math.min((int) (getResources().getDisplayMetrics().heightPixels * 0.50f), dp(360));
+        box.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxH));
+
+        TextView techBtn = new TextView(this);
+        techBtn.setText("Ver resumen técnico de biblioteca");
+        techBtn.setGravity(Gravity.CENTER);
+        techBtn.setTextSize(12);
+        techBtn.setTypeface(null, Typeface.BOLD);
+        techBtn.setTextColor(cPrimary);
+        techBtn.setPadding(dp(8), dp(10), dp(8), dp(6));
+        techBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                showLibraryStatsDialog();
+            }
+        });
+        box.addView(techBtn);
+
+        TextView close = new TextView(this);
+        close.setText("Cerrar");
+        close.setGravity(Gravity.CENTER);
+        close.setTextSize(14);
+        close.setTypeface(null, Typeface.BOLD);
+        close.setTextColor(cTextMuted);
+        close.setPadding(dp(8), dp(4), dp(8), dp(2));
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); }
+        });
+        box.addView(close);
+
+        showRoundedDialog(dlg, box);
+    }
+
+    private void showSmartPlaylistsDialog() {
+        if (allSongs.isEmpty()) {
+            Toast.makeText(this, "No hay canciones cargadas", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(18), dp(18), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView t = new TextView(this);
+        t.setText("🧠 Listas inteligentes automáticas");
+        t.setTextSize(18);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(cText);
+        box.addView(t);
+
+        TextView sub = new TextView(this);
+        sub.setText("Se arman solas según tu música y cómo escuchas.");
+        sub.setTextSize(12);
+        sub.setTextColor(cTextMuted);
+        sub.setPadding(0, dp(3), 0, dp(10));
+        box.addView(sub);
+
+        final ScrollView sv = new ScrollView(this);
+        final LinearLayout listBox = new LinearLayout(this);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        final TextView loading = new TextView(this);
+        loading.setText("Calculando listas inteligentes…");
+        loading.setTextSize(13);
+        loading.setTextColor(cTextMuted);
+        loading.setPadding(dp(6), dp(14), dp(6), dp(14));
+        listBox.addView(loading);
+        sv.addView(listBox);
+
+        int maxH = Math.min((int) (getResources().getDisplayMetrics().heightPixels * 0.56f), dp(420));
+        box.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxH));
+
+        TextView close = new TextView(this);
+        close.setText("Cerrar");
+        close.setGravity(Gravity.CENTER);
+        close.setTextSize(14);
+        close.setTypeface(null, Typeface.BOLD);
+        close.setTextColor(cTextMuted);
+        close.setPadding(dp(8), dp(10), dp(8), dp(2));
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); }
+        });
+        box.addView(close);
+        showRoundedDialog(dlg, box);
+
+        final List<Song> snapshot = new ArrayList<>(allSongs);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final List<SmartPlaylistsHelper.SmartList> lists = SmartPlaylistsHelper.buildAll(MainActivity.this, snapshot, db);
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (isFinishing() || isDestroyed() || !dlg.isShowing()) return;
+                        listBox.removeAllViews();
+                        if (lists.isEmpty()) {
+                            TextView em = new TextView(MainActivity.this);
+                            em.setText("Aún no hay suficientes datos para generar listas.");
+                            em.setTextSize(13);
+                            em.setTextColor(cTextMuted);
+                            em.setPadding(dp(4), dp(10), dp(4), dp(10));
+                            listBox.addView(em);
+                            return;
+                        }
+                        for (final SmartPlaylistsHelper.SmartList sl : lists) {
+                            LinearLayout card = new LinearLayout(MainActivity.this);
+                            card.setOrientation(LinearLayout.VERTICAL);
+                            card.setPadding(dp(12), dp(10), dp(12), dp(10));
+                            card.setBackground(roundRect(cBg, 12, cBorder, Math.max(1, dp(0.75f))));
+                            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                            clp.bottomMargin = dp(8);
+
+                            TextView ct = new TextView(MainActivity.this);
+                            ct.setText(sl.title);
+                            ct.setTextSize(14);
+                            ct.setTypeface(null, Typeface.BOLD);
+                            ct.setTextColor(cText);
+                            card.addView(ct);
+
+                            TextView cs = new TextView(MainActivity.this);
+                            cs.setText(sl.subtitle);
+                            cs.setTextSize(11);
+                            cs.setTextColor(cTextMuted);
+                            cs.setPadding(0, dp(2), 0, dp(8));
+                            card.addView(cs);
+
+                            LinearLayout btnRow = new LinearLayout(MainActivity.this);
+                            btnRow.setOrientation(LinearLayout.HORIZONTAL);
+
+                            TextView playBtn = new TextView(MainActivity.this);
+                            playBtn.setText("▶ Reproducir (" + sl.songs.size() + ")");
+                            playBtn.setTextSize(12);
+                            playBtn.setTypeface(null, Typeface.BOLD);
+                            playBtn.setGravity(Gravity.CENTER);
+                            playBtn.setTextColor(Color.WHITE);
+                            playBtn.setPadding(dp(10), dp(7), dp(10), dp(7));
+                            playBtn.setBackground(roundRect(cPrimary, 10, cPrimary, 0));
+                            playBtn.setOnClickListener(new View.OnClickListener() {
+                                @Override public void onClick(View v) {
+                                    if (musicService != null && !sl.songs.isEmpty()) {
+                                        musicService.playQueue(new ArrayList<>(sl.songs), 0);
+                                        updateMiniPlayer();
+                                        dlg.dismiss();
+                                        Toast.makeText(MainActivity.this, "Sonando: " + sl.title, Toast.LENGTH_SHORT).show();
+                                    }
+                                }
+                            });
+                            LinearLayout.LayoutParams blp1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                            blp1.rightMargin = dp(8);
+                            btnRow.addView(playBtn, blp1);
+
+                            TextView saveBtn = new TextView(MainActivity.this);
+                            saveBtn.setText("💾 Guardar lista");
+                            saveBtn.setTextSize(12);
+                            saveBtn.setTypeface(null, Typeface.BOLD);
+                            saveBtn.setGravity(Gravity.CENTER);
+                            saveBtn.setTextColor(cGreen);
+                            saveBtn.setPadding(dp(10), dp(7), dp(10), dp(7));
+                            saveBtn.setBackground(roundRect(cSurface, 10, cGreen, Math.max(1, dp(0.75f))));
+                            saveBtn.setOnClickListener(new View.OnClickListener() {
+                                @Override public void onClick(View v) {
+                                    String cleanName = sl.title.replaceAll("[^\\p{L}\\p{N}\\s\\-+]", "").trim();
+                                    if (cleanName.isEmpty()) cleanName = "Lista inteligente";
+                                    long pid = db.createPlaylist(cleanName);
+                                    db.setPlaylistSongs(pid, sl.songs);
+                                    playlists = db.loadPlaylists();
+                                    if (activeTab == TAB_EXPLORE && exploreMode == MODE_PLAYLISTS) {
+                                        renderExploreTab();
+                                    }
+                                    Toast.makeText(MainActivity.this, "Guardada en Listas: " + cleanName + " ✓", Toast.LENGTH_SHORT).show();
+                                }
+                            });
+                            btnRow.addView(saveBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                            card.addView(btnRow);
+                            listBox.addView(card, clp);
+                        }
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void showAutoBackupDialog() {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(18), dp(18), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView t = new TextView(this);
+        t.setText("♻ Copia automática y restauración");
+        t.setTextSize(18);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(cText);
+        box.addView(t);
+
+        TextView info = new TextView(this);
+        info.setText("Guarda SOLO 1 archivo ligero (.json, aprox. 10–200 KB) que se sobrescribe cada 12 horas.\n"
+                + "No copia tus canciones ni ocupa espacio extra: protege tus listas, marcadas, nombres, marcadores y ecualizador.");
+        info.setTextSize(12);
+        info.setTextColor(cTextMuted);
+        info.setPadding(0, dp(6), 0, dp(12));
+        box.addView(info);
+
+        final TextView statusTv = new TextView(this);
+        statusTv.setTextSize(12);
+        statusTv.setTextColor(cText);
+        statusTv.setPadding(dp(12), dp(10), dp(12), dp(10));
+        statusTv.setBackground(roundRect(cBg, 12, cBorder, Math.max(1, dp(0.75f))));
+        box.addView(statusTv);
+
+        final TextView toggleBtn = new TextView(this);
+        toggleBtn.setTextSize(13);
+        toggleBtn.setTypeface(null, Typeface.BOLD);
+        toggleBtn.setGravity(Gravity.CENTER);
+        toggleBtn.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = dp(10);
+        box.addView(toggleBtn, tlp);
+
+        final Runnable refreshState = new Runnable() {
+            @Override public void run() {
+                boolean enabled = prefs.isAutoBackupEnabled();
+                toggleBtn.setText(enabled ? "✓ Copia automática ACTIVA (cada 12 h)" : "○ Copia automática APAGADA (toca para activar)");
+                toggleBtn.setTextColor(enabled ? Color.WHITE : cText);
+                toggleBtn.setBackground(roundRect(enabled ? cGreen : cBg, 12, enabled ? cGreen : cBorder, Math.max(1, dp(0.75f))));
+
+                java.io.File f = BackupManager.getAutoBackupInternalFile(MainActivity.this);
+                if (!f.exists() || f.length() < 10) f = BackupManager.getAutoBackupPublicFile();
+                long lastMs = prefs.getLastAutoBackupMs();
+                String dateStr = (lastMs > 0)
+                        ? new java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(new java.util.Date(lastMs))
+                        : "Aún no creada";
+                String sizeStr = (f.exists() && f.length() > 0) ? AudioTechInfo.formatBytes(f.length()) : "0 KB";
+                statusTv.setText("Última copia: " + dateStr
+                        + "\nTamaño real del archivo: " + sizeStr
+                        + "\nUbicación extra: Música/OnlyTheBestMusic_Backup/otbm_auto_backup.json");
+            }
+        };
+        refreshState.run();
+
+        toggleBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                prefs.setAutoBackupEnabled(!prefs.isAutoBackupEnabled());
+                refreshState.run();
+            }
+        });
+
+        TextView nowBtn = new TextView(this);
+        nowBtn.setText("💾 Hacer copia automática ahora");
+        nowBtn.setTextSize(13);
+        nowBtn.setTypeface(null, Typeface.BOLD);
+        nowBtn.setGravity(Gravity.CENTER);
+        nowBtn.setTextColor(Color.WHITE);
+        nowBtn.setPadding(dp(12), dp(10), dp(12), dp(10));
+        nowBtn.setBackground(roundRect(cPrimary, 12, cPrimary, 0));
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        nlp.topMargin = dp(8);
+        nowBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        try {
+                            final java.io.File saved = BackupManager.saveAutoBackup(MainActivity.this, prefs, db);
+                            runOnUiThread(new Runnable() {
+                                @Override public void run() {
+                                    if (isFinishing() || isDestroyed()) return;
+                                    refreshState.run();
+                                    Toast.makeText(MainActivity.this,
+                                            "Copia guardada ✓ (" + AudioTechInfo.formatBytes(saved.length()) + ")",
+                                            Toast.LENGTH_SHORT).show();
+                                }
+                            });
+                        } catch (final Exception e) {
+                            runOnUiThread(new Runnable() {
+                                @Override public void run() {
+                                    Toast.makeText(MainActivity.this, "Error guardando copia: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                                }
+                            });
+                        }
+                    }
+                }).start();
+            }
+        });
+        box.addView(nowBtn, nlp);
+
+        TextView restoreBtn = new TextView(this);
+        restoreBtn.setText("♻ Restaurar última copia (1 toque)");
+        restoreBtn.setTextSize(13);
+        restoreBtn.setTypeface(null, Typeface.BOLD);
+        restoreBtn.setGravity(Gravity.CENTER);
+        restoreBtn.setTextColor(cText);
+        restoreBtn.setPadding(dp(12), dp(10), dp(12), dp(10));
+        restoreBtn.setBackground(roundRect(cBg, 12, cPrimary, Math.max(1, dp(0.9f))));
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = dp(8);
+        restoreBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                try {
+                    BackupManager.RestoreSummary sum = BackupManager.restoreFromLatestAutoBackup(MainActivity.this, prefs, db, songById);
+                    markedIds = prefs.loadMarkedIds();
+                    hiddenIds = prefs.loadHiddenIds();
+                    applyPalette();
+                    loadSongsFromDevice();
+                    dlg.dismiss();
+                    Toast.makeText(MainActivity.this,
+                            "Restaurado con 1 toque ✓ (" + sum.markedCount + " marcadas, " + sum.playlistsCount + " listas, "
+                                    + sum.titlesCount + " nombres)",
+                            Toast.LENGTH_LONG).show();
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this, e.getMessage(), Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+        box.addView(restoreBtn, rlp);
+
+        TextView exportBtn = new TextView(this);
+        exportBtn.setText("📤 Exportar copia manual a otra carpeta (.json)");
+        exportBtn.setTextSize(12);
+        exportBtn.setTypeface(null, Typeface.BOLD);
+        exportBtn.setGravity(Gravity.CENTER);
+        exportBtn.setTextColor(cPrimary);
+        exportBtn.setPadding(dp(8), dp(10), dp(8), dp(4));
+        exportBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                launchExportBackup();
+            }
+        });
+        box.addView(exportBtn);
+
+        TextView close = new TextView(this);
+        close.setText("Cerrar");
+        close.setGravity(Gravity.CENTER);
+        close.setTextSize(14);
+        close.setTypeface(null, Typeface.BOLD);
+        close.setTextColor(cTextMuted);
+        close.setPadding(dp(8), dp(6), dp(8), dp(2));
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); }
+        });
+        box.addView(close);
+
+        showRoundedDialog(dlg, box);
     }
 
     // ---- v3.4 (Bloque 4): Duplicados por huella de audio, etiquetas en lote y sync Wi-Fi ----

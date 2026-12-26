@@ -63,7 +63,26 @@ public class BackupManager {
         settings.put("loudness_gain_mb", prefs.getLoudnessGainMb());
         settings.put("compressor_enabled", prefs.isCompressorEnabled());
         settings.put("audio_delay_ms", prefs.getAudioDelayMs());
+        settings.put("eq_10_band_mode", prefs.isEq10BandMode());
+        settings.put("eq_10_bands", toJsonShortArray(prefs.loadEq10Bands()));
+        settings.put("eq_preamp_db", prefs.getEqPreampDb());
+        settings.put("rg_mode", prefs.getReplayGainMode());
+        settings.put("rg_preamp_db", prefs.getReplayGainPreampDb());
+        settings.put("auto_eq_song_genre", prefs.isAutoEqSongGenreEnabled());
+        settings.put("auto_output_profile", prefs.isAutoOutputProfileEnabled());
+        settings.put("force_libvlc", prefs.isForceLibVlc());
         root.put("settings", settings);
+
+        // Marcadores con nota
+        JSONArray bmArr = new JSONArray();
+        for (LibraryDb.BookmarkItem bm : db.loadAllBookmarks()) {
+            JSONObject bo = new JSONObject();
+            bo.put("song_id", bm.songId);
+            bo.put("pos_ms", bm.posMs);
+            bo.put("note", bm.note);
+            bmArr.put(bo);
+        }
+        root.put("bookmarks", bmArr);
 
         // Listas de reproducción
         JSONArray plArr = new JSONArray();
@@ -87,6 +106,61 @@ public class BackupManager {
         root.put("streams", stArr);
 
         return root.toString(2);
+    }
+
+    public static java.io.File getAutoBackupInternalFile(Context ctx) {
+        return new java.io.File(ctx.getFilesDir(), "otbm_auto_backup.json");
+    }
+
+    public static java.io.File getAutoBackupPublicFile() {
+        java.io.File dir = new java.io.File(
+                android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_MUSIC),
+                "OnlyTheBestMusic_Backup");
+        if (!dir.exists()) dir.mkdirs();
+        return new java.io.File(dir, "otbm_auto_backup.json");
+    }
+
+    /** Guarda 1 solo archivo rotativo (~10-200 KB) sobrescribiendo el anterior para no ocupar espacio. */
+    public static java.io.File saveAutoBackup(Context ctx, Prefs prefs, LibraryDb db) throws Exception {
+        String json = buildBackupJson(ctx, prefs, db);
+        byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
+        java.io.File internal = getAutoBackupInternalFile(ctx);
+        try (java.io.FileOutputStream fos = new java.io.FileOutputStream(internal)) {
+            fos.write(bytes);
+        }
+        try {
+            java.io.File pub = getAutoBackupPublicFile();
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(pub)) {
+                fos.write(bytes);
+            }
+        } catch (Throwable ignored) {}
+        prefs.setLastAutoBackupMs(System.currentTimeMillis());
+        return internal;
+    }
+
+    public static void maybeRunDailyAutoBackup(final Context ctx, final Prefs prefs, final LibraryDb db) {
+        if (!prefs.isAutoBackupEnabled()) return;
+        long now = System.currentTimeMillis();
+        long twelveHours = 12L * 60L * 60L * 1000L;
+        if (now - prefs.getLastAutoBackupMs() < twelveHours) return;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try { saveAutoBackup(ctx, prefs, db); } catch (Throwable ignored) {}
+            }
+        }).start();
+    }
+
+    public static RestoreSummary restoreFromLatestAutoBackup(Context ctx, Prefs prefs, LibraryDb db, Map<Long, Song> songById) throws Exception {
+        java.io.File f = getAutoBackupInternalFile(ctx);
+        if (!f.exists() || f.length() < 10) {
+            f = getAutoBackupPublicFile();
+        }
+        if (!f.exists() || f.length() < 10) {
+            throw new Exception("Todavía no existe ninguna copia automática");
+        }
+        try (java.io.FileInputStream fis = new java.io.FileInputStream(f)) {
+            return restoreFromStream(fis, prefs, db, songById);
+        }
     }
 
     public static void writeToStream(OutputStream os, String json) throws Exception {
@@ -135,12 +209,29 @@ public class BackupManager {
             if (s.has("eq_named_preset")) prefs.setNamedEqPreset(s.optString("eq_named_preset", ""));
             if (s.has("eq_bands")) prefs.saveEqBands(fromJsonShortArray(s.getJSONArray("eq_bands")));
             if (s.has("eq_custom_saved")) prefs.saveCustomSavedEqBands(fromJsonShortArray(s.getJSONArray("eq_custom_saved")));
+            if (s.has("eq_10_band_mode")) prefs.setEq10BandMode(s.optBoolean("eq_10_band_mode", true));
+            if (s.has("eq_10_bands")) prefs.saveEq10Bands(fromJsonShortArray(s.getJSONArray("eq_10_bands")));
+            if (s.has("eq_preamp_db")) prefs.setEqPreampDb((float) s.optDouble("eq_preamp_db", 0.0));
+            if (s.has("rg_mode")) prefs.setReplayGainMode(s.optInt("rg_mode", 0));
+            if (s.has("rg_preamp_db")) prefs.setReplayGainPreampDb(s.optInt("rg_preamp_db", 0));
+            if (s.has("auto_eq_song_genre")) prefs.setAutoEqSongGenreEnabled(s.optBoolean("auto_eq_song_genre", true));
+            if (s.has("auto_output_profile")) prefs.setAutoOutputProfileEnabled(s.optBoolean("auto_output_profile", false));
+            if (s.has("force_libvlc")) prefs.setForceLibVlc(s.optBoolean("force_libvlc", false));
             if (s.has("bass_boost")) prefs.setBassBoost(s.optInt("bass_boost", 0));
             if (s.has("virtualizer")) prefs.setVirtualizer(s.optInt("virtualizer", 0));
             if (s.has("reverb_preset")) prefs.setReverbPreset((short) s.optInt("reverb_preset", 0));
             if (s.has("loudness_gain_mb")) prefs.setLoudnessGainMb(s.optInt("loudness_gain_mb", 0));
             if (s.has("compressor_enabled")) prefs.setCompressorEnabled(s.optBoolean("compressor_enabled", false));
             if (s.has("audio_delay_ms")) prefs.setAudioDelayMs(s.optInt("audio_delay_ms", 0));
+        }
+        if (root.has("bookmarks")) {
+            JSONArray bms = root.getJSONArray("bookmarks");
+            for (int i = 0; i < bms.length(); i++) {
+                JSONObject bo = bms.optJSONObject(i);
+                if (bo != null) {
+                    db.addBookmark(bo.optLong("song_id"), bo.optInt("pos_ms"), bo.optString("note", "Marcador"));
+                }
+            }
         }
         if (root.has("playlists")) {
             JSONArray pls = root.getJSONArray("playlists");
