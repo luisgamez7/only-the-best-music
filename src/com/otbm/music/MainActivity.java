@@ -176,6 +176,22 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     private TextView dlgAbBtn, dlgBookmarksBtn, dlgTrimBtn;
     private Dialog carModeDialog;
     private TextView carTitle, carArtist, carTime, carPlayBtn, carMarkBtn;
+    // Referencias para el Modo DJ / Cabina de Pedidos (v3.6 — Bloque 6)
+    private Dialog djModeDialog;
+    private ImageView djArtImage;
+    private TextView djFallbackIcon, djTitle, djArtist, djTime, djPlayBtn, djReqCountTv, djAutoPlayBtn;
+    private SeekBar djSeekBar;
+    private boolean djSeeking = false;
+    private LinearLayout djLyricsContainer, djRequestsContainer;
+    private ScrollView djLyricsScroll, djMainScroll;
+    private View djLyricsCard, djRequestsCard;
+    private List<DjRequest> djRequests = new ArrayList<>();
+    private LyricsParser.Result djActiveLyrics;
+    private List<TextView> djLyricLineViews = new ArrayList<>();
+    private long djLoadedSongId = -1L;
+    private int djActiveLyricIdx = -1;
+    private boolean djLyricsLoading = false;
+    private int djSplitMode = 0; // 0 = Ambos, 1 = Solo letra, 2 = Solo pedidos
     private boolean showQueueInMarkedTab = false;
     private SeekBar dlgSeekBar;
     private boolean dlgSeeking = false;
@@ -3178,6 +3194,26 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         top.addView(topTitle, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        TextView djBtn = new TextView(this);
+        djBtn.setText("🎧 DJ");
+        djBtn.setTextSize(12);
+        djBtn.setTypeface(null, Typeface.BOLD);
+        djBtn.setTextColor(Color.parseColor("#81C995"));
+        djBtn.setGravity(Gravity.CENTER);
+        djBtn.setBackground(roundRect(Color.parseColor("#1D3D2B"), 16, Color.parseColor("#2E5E42"), Math.max(1, dp(0.75f))));
+        djBtn.setPadding(dp(10), dp(7), dp(10), dp(7));
+        djBtn.setContentDescription("Modo DJ / Cabina de pedidos");
+        LinearLayout.LayoutParams djBtnLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        djBtnLp.rightMargin = dp(8);
+        djBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openDjModeDialog();
+            }
+        });
+        top.addView(djBtn, djBtnLp);
+
         TextView carBtn = new TextView(this);
         carBtn.setText("🚗");
         carBtn.setTextSize(15);
@@ -3839,6 +3875,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             updateAbButtonLabel();
         }
         updateCarModeContent(cur, posText, durText);
+        updateDjModeContent(cur, pos, dur, posText, durText);
 
         // Actualiza el tiempo en vivo directamente en la fila de la canción que suena
         if (activePlayingRowTimeTv != null && activePlayingRowSongId == cur.id) {
@@ -5940,7 +5977,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 showErrorLogDialog();
             }
         }));
-        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v3.5)", cText, new View.OnClickListener() {
+        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v3.6)", cText, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 dlg.dismiss();
                 showAboutChangelogDialog();
@@ -6126,7 +6163,12 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     }
 
     private void showAboutChangelogDialog() {
-        String log = "v3.5 — Bloque 5: Estadísticas, listas inteligentes y copia automática\n"
+        String log = "v3.6 — Bloque 6: Modo DJ / Cabina de pedidos y karaoke\n"
+                + "• Pantalla oscura siempre encendida con carátula grande, título y artista gigantes y barra de tiempo interactiva.\n"
+                + "• Letra sincronizada corriendo en vivo (toca cualquier línea para saltar, o busca la letra con LRCLIB en 1 toque).\n"
+                + "• Cola de pedidos visible: agrega canciones sin cortar la que suena (con nombre opcional de quien la pide), reordena arrastrando ≡ y marca ✓ Ya sonó.\n"
+                + "• Botones gigantes de Anterior / Pausa-Sonar / Siguiente fijos abajo, sin tapar la carátula ni la letra.\n\n"
+                + "v3.5 — Bloque 5: Estadísticas, listas inteligentes y copia automática\n"
                 + "• Estadísticas de escucha del mes (30d), del año (365d) y total: horas, reproducciones, Top 5 artistas y Top 10 canciones tocables.\n"
                 + "• Listas inteligentes automáticas: más escuchadas, olvidadas (+30 días), con letra, nuevas del mes, sin carátula y por década.\n"
                 + "• Copia de seguridad automática rotativa (1 solo archivo de ~10–200 KB) y restauración con un toque.\n\n"
@@ -6405,6 +6447,9 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         LinearLayout menu = new LinearLayout(this);
         menu.setOrientation(LinearLayout.VERTICAL);
 
+        menu.addView(makeMenuRow("🎧  Modo DJ / Cabina de pedidos (En vivo)", cGreen, new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); openDjModeDialog(); }
+        }));
         menu.addView(makeMenuRow("📊  Estadísticas de escucha (Mes / Año)", cPrimary, new View.OnClickListener() {
             @Override public void onClick(View v) { dlg.dismiss(); showListeningStatsDialog(0); }
         }));
@@ -7925,6 +7970,992 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             carMarkBtn.setBackground(roundRect(mk ? Color.parseColor("#1D3D2B") : Color.parseColor("#1E242C"),
                     26, mk ? Color.parseColor("#81C995") : Color.parseColor("#303842"), Math.max(1, dp(1))));
         }
+    }
+
+    // ---- v3.6 (Bloque 6): Modo DJ / Cabina de Pedidos y Karaoke ----
+    private void openDjModeDialog() {
+        if (djModeDialog != null && djModeDialog.isShowing()) return;
+        djRequests = DjRequest.load(this, songById);
+        djLoadedSongId = -1L;
+        djActiveLyricIdx = -1;
+        djActiveLyrics = null;
+        djLyricLineViews.clear();
+
+        djModeDialog = new Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar);
+        Window dw = djModeDialog.getWindow();
+        if (dw != null) {
+            dw.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            if (Build.VERSION.SDK_INT >= 21) {
+                dw.setStatusBarColor(Color.parseColor("#090C12"));
+                dw.setNavigationBarColor(Color.parseColor("#0D1118"));
+            }
+        }
+        djModeDialog.setOnDismissListener(new android.content.DialogInterface.OnDismissListener() {
+            @Override public void onDismiss(android.content.DialogInterface dialog) {
+                DjRequest.save(MainActivity.this, djRequests);
+                djModeDialog = null;
+            }
+        });
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.parseColor("#090C12"));
+
+        // 1) Barra superior compacta
+        LinearLayout topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setPadding(dp(12), dp(12), dp(12), dp(8));
+
+        TextView closeBtn = new TextView(this);
+        closeBtn.setText("← Salir");
+        closeBtn.setTextSize(13);
+        closeBtn.setTypeface(null, Typeface.BOLD);
+        closeBtn.setTextColor(Color.parseColor("#E6EDF3"));
+        closeBtn.setPadding(dp(12), dp(7), dp(12), dp(7));
+        closeBtn.setBackground(roundRect(Color.parseColor("#161B22"), 16, Color.parseColor("#2A3342"), Math.max(1, dp(0.75f))));
+        closeBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { if (djModeDialog != null) djModeDialog.dismiss(); }
+        });
+        topBar.addView(closeBtn);
+
+        TextView liveBadge = new TextView(this);
+        liveBadge.setText("● MODO DJ");
+        liveBadge.setTextSize(12);
+        liveBadge.setTypeface(null, Typeface.BOLD);
+        liveBadge.setTextColor(Color.parseColor("#81C995"));
+        liveBadge.setGravity(Gravity.CENTER);
+        topBar.addView(liveBadge, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView addTopBtn = new TextView(this);
+        addTopBtn.setText("+ Pedido");
+        addTopBtn.setTextSize(13);
+        addTopBtn.setTypeface(null, Typeface.BOLD);
+        addTopBtn.setTextColor(Color.WHITE);
+        addTopBtn.setPadding(dp(13), dp(7), dp(13), dp(7));
+        addTopBtn.setBackground(roundRect(Color.parseColor("#1A73E8"), 16, 0, 0));
+        addTopBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showAddDjRequestPicker(); }
+        });
+        topBar.addView(addTopBtn);
+        root.addView(topBar);
+
+        // 2) Escenario principal: Carátula grande + Título y Artista en letras grandes + SeekBar
+        LinearLayout headerCard = new LinearLayout(this);
+        headerCard.setOrientation(LinearLayout.VERTICAL);
+        headerCard.setPadding(dp(14), dp(12), dp(14), dp(10));
+        headerCard.setBackground(roundRect(Color.parseColor("#121721"), 18, Color.parseColor("#242D3B"), Math.max(1, dp(0.75f))));
+        LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hLp.leftMargin = dp(12);
+        hLp.rightMargin = dp(12);
+
+        LinearLayout infoRow = new LinearLayout(this);
+        infoRow.setOrientation(LinearLayout.HORIZONTAL);
+        infoRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        FrameLayout artFrame = new FrameLayout(this);
+        artFrame.setBackground(roundRect(Color.parseColor("#1A2230"), 14, Color.parseColor("#2E3A4C"), Math.max(1, dp(0.75f))));
+        if (Build.VERSION.SDK_INT >= 21) {
+            artFrame.setOutlineProvider(android.view.ViewOutlineProvider.BACKGROUND);
+            artFrame.setClipToOutline(true);
+        }
+        djFallbackIcon = new TextView(this);
+        djFallbackIcon.setText("♪");
+        djFallbackIcon.setTextSize(38);
+        djFallbackIcon.setTextColor(Color.parseColor("#6E7B8B"));
+        djFallbackIcon.setGravity(Gravity.CENTER);
+        artFrame.addView(djFallbackIcon, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        djArtImage = new ImageView(this);
+        djArtImage.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        djArtImage.setVisibility(View.GONE);
+        artFrame.addView(djArtImage, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout.LayoutParams artLp = new LinearLayout.LayoutParams(dp(96), dp(96));
+        artLp.rightMargin = dp(12);
+        infoRow.addView(artFrame, artLp);
+
+        LinearLayout textCol = new LinearLayout(this);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+
+        djTitle = new TextView(this);
+        djTitle.setText("Sin canción activa");
+        djTitle.setTextSize(20);
+        djTitle.setTypeface(null, Typeface.BOLD);
+        djTitle.setTextColor(Color.WHITE);
+        djTitle.setMaxLines(2);
+        djTitle.setEllipsize(TextUtils.TruncateAt.END);
+        textCol.addView(djTitle);
+
+        djArtist = new TextView(this);
+        djArtist.setText("Pulsa ▶ o agrega un pedido");
+        djArtist.setTextSize(14);
+        djArtist.setTextColor(Color.parseColor("#9BA7B4"));
+        djArtist.setMaxLines(1);
+        djArtist.setEllipsize(TextUtils.TruncateAt.END);
+        djArtist.setPadding(0, dp(3), 0, dp(6));
+        textCol.addView(djArtist);
+
+        djTime = new TextView(this);
+        djTime.setText("0:00  /  0:00");
+        djTime.setTextSize(13);
+        djTime.setTypeface(null, Typeface.BOLD);
+        djTime.setTextColor(Color.parseColor("#81C995"));
+        textCol.addView(djTime);
+
+        infoRow.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        headerCard.addView(infoRow);
+
+        djSeekBar = new SeekBar(this);
+        djSeekBar.setPadding(dp(4), dp(8), dp(4), dp(2));
+        if (Build.VERSION.SDK_INT >= 21) {
+            djSeekBar.setProgressTintList(android.content.res.ColorStateList.valueOf(Color.parseColor("#1A73E8")));
+            djSeekBar.setThumbTintList(android.content.res.ColorStateList.valueOf(Color.parseColor("#81C995")));
+            djSeekBar.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.parseColor("#2A3342")));
+        }
+        djSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (fromUser && djTime != null && musicService != null) {
+                    djTime.setText(formatMs(progress) + "  /  " + formatMs(Math.max(0, musicService.getDuration())));
+                }
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) { djSeeking = true; }
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {
+                djSeeking = false;
+                if (musicService != null) musicService.seekTo(seekBar.getProgress());
+            }
+        });
+        headerCard.addView(djSeekBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(headerCard, hLp);
+
+        // 3) Chips rápidos para elegir vista: Ambos | Solo letra | Solo pedidos
+        LinearLayout modeRow = new LinearLayout(this);
+        modeRow.setOrientation(LinearLayout.HORIZONTAL);
+        modeRow.setPadding(dp(12), dp(8), dp(12), dp(6));
+        final TextView[] modeChips = new TextView[3];
+        String[] modeLabels = new String[]{"Ambos", "Solo letra", "Solo pedidos"};
+        for (int i = 0; i < 3; i++) {
+            final int m = i;
+            TextView ch = new TextView(this);
+            ch.setText(modeLabels[i]);
+            ch.setTextSize(12);
+            ch.setTypeface(null, Typeface.BOLD);
+            ch.setGravity(Gravity.CENTER);
+            ch.setPadding(dp(8), dp(6), dp(8), dp(6));
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i < 2) clp.rightMargin = dp(6);
+            modeChips[i] = ch;
+            ch.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    djSplitMode = m;
+                    applyDjSplitLayout(modeChips);
+                }
+            });
+            modeRow.addView(ch, clp);
+        }
+        root.addView(modeRow);
+
+        // 4) Área central flexible (weight=1): Letra sincronizada + Cola de pedidos (NUNCA tapada por botones)
+        LinearLayout stageMid = new LinearLayout(this);
+        stageMid.setOrientation(LinearLayout.VERTICAL);
+        stageMid.setPadding(dp(12), 0, dp(12), dp(6));
+
+        // 4A) Tarjeta de Letra sincronizada en vivo
+        LinearLayout lyrCard = new LinearLayout(this);
+        lyrCard.setOrientation(LinearLayout.VERTICAL);
+        lyrCard.setPadding(dp(12), dp(8), dp(12), dp(8));
+        lyrCard.setBackground(roundRect(Color.parseColor("#121721"), 16, Color.parseColor("#242D3B"), Math.max(1, dp(0.75f))));
+        djLyricsCard = lyrCard;
+
+        LinearLayout lyrHdr = new LinearLayout(this);
+        lyrHdr.setOrientation(LinearLayout.HORIZONTAL);
+        lyrHdr.setGravity(Gravity.CENTER_VERTICAL);
+        TextView lyrTitle = new TextView(this);
+        lyrTitle.setText("🎤 Letra sincronizada");
+        lyrTitle.setTextSize(12);
+        lyrTitle.setTypeface(null, Typeface.BOLD);
+        lyrTitle.setTextColor(Color.parseColor("#81C995"));
+        lyrHdr.addView(lyrTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView fetchLyrBtn = new TextView(this);
+        fetchLyrBtn.setText("🌐 Buscar letra");
+        fetchLyrBtn.setTextSize(11);
+        fetchLyrBtn.setTypeface(null, Typeface.BOLD);
+        fetchLyrBtn.setTextColor(Color.parseColor("#90CAF9"));
+        fetchLyrBtn.setPadding(dp(8), dp(4), dp(8), dp(4));
+        fetchLyrBtn.setBackground(roundRect(Color.parseColor("#192638"), 10, Color.parseColor("#2C4563"), Math.max(1, dp(0.6f))));
+        fetchLyrBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (musicService != null && musicService.getCurrentSong() != null) {
+                    fetchDjLyricsOnline(musicService.getCurrentSong());
+                }
+            }
+        });
+        lyrHdr.addView(fetchLyrBtn);
+        lyrCard.addView(lyrHdr);
+
+        djLyricsScroll = new ScrollView(this);
+        djLyricsContainer = new LinearLayout(this);
+        djLyricsContainer.setOrientation(LinearLayout.VERTICAL);
+        djLyricsContainer.setPadding(0, dp(6), 0, dp(6));
+        djLyricsScroll.addView(djLyricsContainer);
+        lyrCard.addView(djLyricsScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        LinearLayout.LayoutParams lcLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        lcLp.bottomMargin = dp(8);
+        stageMid.addView(lyrCard, lcLp);
+
+        // 4B) Tarjeta de Cola de Pedidos (arrastrable ≡ + marcar ✓ Ya sonó)
+        LinearLayout reqCard = new LinearLayout(this);
+        reqCard.setOrientation(LinearLayout.VERTICAL);
+        reqCard.setPadding(dp(12), dp(8), dp(12), dp(8));
+        reqCard.setBackground(roundRect(Color.parseColor("#121721"), 16, Color.parseColor("#242D3B"), Math.max(1, dp(0.75f))));
+        djRequestsCard = reqCard;
+
+        LinearLayout reqHdr = new LinearLayout(this);
+        reqHdr.setOrientation(LinearLayout.HORIZONTAL);
+        reqHdr.setGravity(Gravity.CENTER_VERTICAL);
+        reqHdr.setPadding(0, 0, 0, dp(6));
+
+        djReqCountTv = new TextView(this);
+        djReqCountTv.setText("🎵 Pedidos (0)");
+        djReqCountTv.setTextSize(12);
+        djReqCountTv.setTypeface(null, Typeface.BOLD);
+        djReqCountTv.setTextColor(Color.parseColor("#F6AD55"));
+        reqHdr.addView(djReqCountTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        djAutoPlayBtn = new TextView(this);
+        djAutoPlayBtn.setTextSize(11);
+        djAutoPlayBtn.setTypeface(null, Typeface.BOLD);
+        djAutoPlayBtn.setPadding(dp(8), dp(4), dp(8), dp(4));
+        LinearLayout.LayoutParams apLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        apLp.rightMargin = dp(6);
+        djAutoPlayBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                boolean next = !DjRequest.isAutoPlayRequests(MainActivity.this);
+                DjRequest.setAutoPlayRequests(MainActivity.this, next);
+                refreshDjAutoPlayChip();
+                if (next) syncDjRequestsToPlaybackQueue();
+            }
+        });
+        reqHdr.addView(djAutoPlayBtn, apLp);
+
+        TextView clearPlayedBtn = new TextView(this);
+        clearPlayedBtn.setText("Limpiar ✓");
+        clearPlayedBtn.setTextSize(11);
+        clearPlayedBtn.setTypeface(null, Typeface.BOLD);
+        clearPlayedBtn.setTextColor(Color.parseColor("#9BA7B4"));
+        clearPlayedBtn.setPadding(dp(8), dp(4), dp(8), dp(4));
+        clearPlayedBtn.setBackground(roundRect(Color.parseColor("#1C222D"), 10, Color.parseColor("#2E3746"), Math.max(1, dp(0.6f))));
+        clearPlayedBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                int removed = 0;
+                for (int i = djRequests.size() - 1; i >= 0; i--) {
+                    if (djRequests.get(i).played) {
+                        djRequests.remove(i);
+                        removed++;
+                    }
+                }
+                if (removed > 0) {
+                    DjRequest.save(MainActivity.this, djRequests);
+                    renderDjRequestsList();
+                    Toast.makeText(MainActivity.this, removed + " pedido(s) ya sonados limpiados", Toast.LENGTH_SHORT).show();
+                } else {
+                    Toast.makeText(MainActivity.this, "No hay pedidos marcados como sonados", Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+        reqHdr.addView(clearPlayedBtn);
+        reqCard.addView(reqHdr);
+
+        djMainScroll = new ScrollView(this);
+        djRequestsContainer = new LinearLayout(this);
+        djRequestsContainer.setOrientation(LinearLayout.VERTICAL);
+        djMainScroll.addView(djRequestsContainer);
+        reqCard.addView(djMainScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        stageMid.addView(reqCard, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.15f));
+
+        root.addView(stageMid, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // 5) Barra inferior FIJA con botones gigantes (NUNCA tapan la carátula ni la letra)
+        LinearLayout ctrlBar = new LinearLayout(this);
+        ctrlBar.setOrientation(LinearLayout.HORIZONTAL);
+        ctrlBar.setGravity(Gravity.CENTER_VERTICAL);
+        ctrlBar.setPadding(dp(12), dp(10), dp(12), dp(14));
+        ctrlBar.setBackgroundColor(Color.parseColor("#0D1118"));
+
+        TextView prevBtn = makeDjGiantBtn("⏮\nAnterior", Color.parseColor("#1A222E"), Color.WHITE);
+        prevBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (musicService != null) musicService.playPrevious();
+                updatePlayerProgress();
+            }
+        });
+        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(0, dp(72), 1f);
+        pLp.rightMargin = dp(8);
+        ctrlBar.addView(prevBtn, pLp);
+
+        djPlayBtn = makeDjGiantBtn("⏸  Pausa", Color.parseColor("#1A73E8"), Color.WHITE);
+        djPlayBtn.setTextSize(19);
+        djPlayBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (musicService != null) {
+                    if (musicService.getCurrentSong() == null && !djRequests.isEmpty()) {
+                        playDjRequestAt(0);
+                    } else {
+                        musicService.togglePlayPause();
+                    }
+                }
+                updatePlayerProgress();
+            }
+        });
+        LinearLayout.LayoutParams ppLp = new LinearLayout.LayoutParams(0, dp(72), 1.65f);
+        ppLp.rightMargin = dp(8);
+        ctrlBar.addView(djPlayBtn, ppLp);
+
+        TextView nextBtn = makeDjGiantBtn("⏭\nSiguiente", Color.parseColor("#1A222E"), Color.WHITE);
+        nextBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                playNextFromDjMode();
+            }
+        });
+        ctrlBar.addView(nextBtn, new LinearLayout.LayoutParams(0, dp(72), 1f));
+        root.addView(ctrlBar);
+
+        applyDjSplitLayout(modeChips);
+        refreshDjAutoPlayChip();
+        renderDjRequestsList();
+        if (DjRequest.isAutoPlayRequests(this)) {
+            syncDjRequestsToPlaybackQueue();
+        }
+
+        djModeDialog.setContentView(root);
+        djModeDialog.show();
+        updatePlayerProgress();
+    }
+
+    private TextView makeDjGiantBtn(String text, int bg, int fg) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(13);
+        tv.setTypeface(null, Typeface.BOLD);
+        tv.setTextColor(fg);
+        tv.setGravity(Gravity.CENTER);
+        tv.setBackground(roundRect(bg, 18, Color.parseColor("#303B4D"), Math.max(1, dp(0.9f))));
+        return tv;
+    }
+
+    private void applyDjSplitLayout(TextView[] modeChips) {
+        for (int i = 0; i < modeChips.length; i++) {
+            boolean sel = (djSplitMode == i);
+            modeChips[i].setTextColor(sel ? Color.WHITE : Color.parseColor("#9BA7B4"));
+            modeChips[i].setBackground(roundRect(sel ? Color.parseColor("#1A73E8") : Color.parseColor("#141923"),
+                    12, sel ? Color.parseColor("#1A73E8") : Color.parseColor("#242D3B"), Math.max(1, dp(0.6f))));
+        }
+        if (djLyricsCard != null) {
+            djLyricsCard.setVisibility(djSplitMode == 2 ? View.GONE : View.VISIBLE);
+            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) djLyricsCard.getLayoutParams();
+            lp.weight = (djSplitMode == 1) ? 1f : 1f;
+            djLyricsCard.setLayoutParams(lp);
+        }
+        if (djRequestsCard != null) {
+            djRequestsCard.setVisibility(djSplitMode == 1 ? View.GONE : View.VISIBLE);
+            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) djRequestsCard.getLayoutParams();
+            lp.weight = (djSplitMode == 2) ? 1f : 1.15f;
+            djRequestsCard.setLayoutParams(lp);
+        }
+    }
+
+    private void refreshDjAutoPlayChip() {
+        if (djAutoPlayBtn == null) return;
+        boolean on = DjRequest.isAutoPlayRequests(this);
+        djAutoPlayBtn.setText(on ? "Auto: ON" : "Auto: OFF");
+        djAutoPlayBtn.setTextColor(on ? Color.parseColor("#81C995") : Color.parseColor("#9BA7B4"));
+        djAutoPlayBtn.setBackground(roundRect(on ? Color.parseColor("#1D3D2B") : Color.parseColor("#1C222D"),
+                10, on ? Color.parseColor("#2E5E42") : Color.parseColor("#2E3746"), Math.max(1, dp(0.6f))));
+    }
+
+    private void updateDjModeContent(Song cur, int posMs, int durMs, String posText, String durText) {
+        if (djModeDialog == null || !djModeDialog.isShowing() || musicService == null) return;
+        if (cur == null) return;
+
+        if (djTitle != null) djTitle.setText(cur.title);
+        if (djArtist != null) djArtist.setText(cur.artist + (cur.album != null && !cur.album.isEmpty() ? " · " + cur.album : ""));
+        if (djTime != null && !djSeeking) djTime.setText(posText + "  /  " + durText);
+        if (djSeekBar != null && !djSeeking) {
+            djSeekBar.setMax(Math.max(1, durMs));
+            djSeekBar.setProgress(posMs);
+        }
+        if (djPlayBtn != null) {
+            boolean p = musicService.isPlaying();
+            djPlayBtn.setText(p ? "⏸  Pausa" : "▶  Sonar");
+        }
+
+        // Cambió de canción: actualiza carátula, carga letra y marca automáticamente el primer pedido pendiente coincidente
+        if (cur.id != djLoadedSongId) {
+            djLoadedSongId = cur.id;
+            djActiveLyricIdx = -1;
+            loadDjArtwork(cur);
+            loadDjLyricsForSong(cur);
+            boolean autoMarked = false;
+            for (DjRequest r : djRequests) {
+                if (!r.played && r.songId == cur.id) {
+                    r.played = true;
+                    autoMarked = true;
+                    break;
+                }
+            }
+            if (autoMarked) {
+                DjRequest.save(this, djRequests);
+                renderDjRequestsList();
+            }
+        }
+
+        // Resaltado y auto-scroll en vivo de la letra sincronizada
+        if (djActiveLyrics != null && djActiveLyrics.synced && !djLyricLineViews.isEmpty()) {
+            int idx = LyricsParser.findActiveLineIndex(djActiveLyrics.lines, posMs);
+            if (idx != djActiveLyricIdx && idx >= 0 && idx < djLyricLineViews.size()) {
+                if (djActiveLyricIdx >= 0 && djActiveLyricIdx < djLyricLineViews.size()) {
+                    TextView prev = djLyricLineViews.get(djActiveLyricIdx);
+                    prev.setTextColor(Color.parseColor("#8C98A8"));
+                    prev.setTextSize(14);
+                    prev.setTypeface(null, Typeface.NORMAL);
+                }
+                TextView curr = djLyricLineViews.get(idx);
+                curr.setTextColor(Color.parseColor("#81C995"));
+                curr.setTextSize(17);
+                curr.setTypeface(null, Typeface.BOLD);
+                djActiveLyricIdx = idx;
+                if (djLyricsScroll != null) {
+                    final View target = curr;
+                    djLyricsScroll.post(new Runnable() {
+                        @Override public void run() {
+                            if (djLyricsScroll == null) return;
+                            int y = target.getTop() - (djLyricsScroll.getHeight() / 2) + (target.getHeight() / 2);
+                            djLyricsScroll.smoothScrollTo(0, Math.max(0, y));
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    private void loadDjArtwork(final Song s) {
+        if (djArtImage == null || djFallbackIcon == null) return;
+        android.graphics.Bitmap exactHd = ArtworkLoader.getExactCached(s, ArtworkLoader.BUCKET_LARGE);
+        if (exactHd != null) {
+            djArtImage.setImageBitmap(exactHd);
+            djArtImage.setVisibility(View.VISIBLE);
+            djFallbackIcon.setVisibility(View.GONE);
+            return;
+        }
+        android.graphics.Bitmap thumb = ArtworkLoader.getCached(s, ArtworkLoader.BUCKET_SMALL);
+        if (thumb != null) {
+            djArtImage.setImageBitmap(thumb);
+            djArtImage.setVisibility(View.VISIBLE);
+            djFallbackIcon.setVisibility(View.GONE);
+        } else {
+            djArtImage.setVisibility(View.GONE);
+            djFallbackIcon.setVisibility(View.VISIBLE);
+        }
+        ArtworkLoader.loadInto(this, s, ArtworkLoader.BUCKET_LARGE, true, djArtImage, new ArtworkLoader.Callback() {
+            @Override public void onLoaded(android.graphics.Bitmap bmp) {
+                if (djModeDialog == null || !djModeDialog.isShowing() || djLoadedSongId != s.id) return;
+                if (bmp != null) {
+                    djArtImage.setImageBitmap(bmp);
+                    djArtImage.setVisibility(View.VISIBLE);
+                    djFallbackIcon.setVisibility(View.GONE);
+                }
+            }
+        });
+    }
+
+    private void loadDjLyricsForSong(final Song s) {
+        if (djLyricsContainer == null) return;
+        djLyricsContainer.removeAllViews();
+        djLyricLineViews.clear();
+        djActiveLyrics = null;
+        djActiveLyricIdx = -1;
+
+        LyricsParser.Result cached = manualLyricsCache.get(s.id);
+        if (cached != null && !cached.lines.isEmpty()) {
+            renderDjLyrics(s, cached);
+            return;
+        }
+
+        TextView msg = new TextView(this);
+        msg.setText("Cargando letra…");
+        msg.setTextSize(13);
+        msg.setTextColor(Color.parseColor("#8C98A8"));
+        msg.setGravity(Gravity.CENTER);
+        msg.setPadding(dp(8), dp(16), dp(8), dp(16));
+        djLyricsContainer.addView(msg);
+
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final LyricsParser.Result loaded = LyricsParser.loadForSong(s);
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (djModeDialog == null || !djModeDialog.isShowing() || djLoadedSongId != s.id) return;
+                        if (loaded != null && !loaded.lines.isEmpty()) {
+                            renderDjLyrics(s, loaded);
+                        } else {
+                            djLyricsContainer.removeAllViews();
+                            TextView empty = new TextView(MainActivity.this);
+                            empty.setText("Sin letra guardada todavía.\nToca «🌐 Buscar letra» arriba para bajarla al instante.");
+                            empty.setTextSize(13);
+                            empty.setTextColor(Color.parseColor("#8C98A8"));
+                            empty.setGravity(Gravity.CENTER);
+                            empty.setPadding(dp(12), dp(18), dp(12), dp(18));
+                            djLyricsContainer.addView(empty);
+                        }
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void fetchDjLyricsOnline(final Song s) {
+        if (djLyricsLoading) return;
+        djLyricsLoading = true;
+        Toast.makeText(this, "Buscando letra para «" + s.title + "»…", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    final LrclibClient.LrcResponse resp = LrclibClient.fetchForSong(s);
+                    final String chosen = resp != null && resp.hasSynced() ? resp.syncedLyrics
+                            : (resp != null ? resp.plainLyrics : "");
+                    final LyricsParser.Result parsed = (chosen != null && !chosen.trim().isEmpty())
+                            ? LyricsParser.parseLrcText(chosen, "LRCLIB") : null;
+                    if (parsed != null && !parsed.lines.isEmpty()) {
+                        manualLyricsCache.put(s.id, parsed);
+                        StringBuilder plain = new StringBuilder();
+                        for (LyricsParser.Line l : parsed.lines) {
+                            if (l.text != null && !l.text.trim().isEmpty()) {
+                                plain.append(l.text.trim()).append('\n');
+                            }
+                        }
+                        db.saveLyricsIndex(s.id, plain.toString(), "LRCLIB");
+                    }
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            djLyricsLoading = false;
+                            if (djModeDialog == null || !djModeDialog.isShowing() || djLoadedSongId != s.id) return;
+                            if (parsed != null && !parsed.lines.isEmpty()) {
+                                renderDjLyrics(s, parsed);
+                                Toast.makeText(MainActivity.this,
+                                        parsed.synced ? "Letra sincronizada lista ✓" : "Letra descargada ✓",
+                                        Toast.LENGTH_SHORT).show();
+                            } else {
+                                Toast.makeText(MainActivity.this, "No se encontró letra para esta canción", Toast.LENGTH_SHORT).show();
+                            }
+                        }
+                    });
+                } catch (final Exception e) {
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            djLyricsLoading = false;
+                            Toast.makeText(MainActivity.this, "Sin conexión para buscar letra", Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                }
+            }
+        }).start();
+    }
+
+    private void renderDjLyrics(final Song s, LyricsParser.Result loaded) {
+        if (djLyricsContainer == null) return;
+        djLyricsContainer.removeAllViews();
+        djLyricLineViews.clear();
+        djActiveLyrics = loaded;
+        djActiveLyricIdx = -1;
+
+        for (final LyricsParser.Line line : loaded.lines) {
+            TextView tv = new TextView(this);
+            tv.setText(line.text == null || line.text.trim().isEmpty() ? "♪" : line.text);
+            tv.setTextSize(14);
+            tv.setTextColor(Color.parseColor("#8C98A8"));
+            tv.setGravity(Gravity.CENTER_HORIZONTAL);
+            tv.setPadding(dp(8), dp(6), dp(8), dp(6));
+            if (line.timeMs >= 0) {
+                tv.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        if (musicService != null && musicService.getCurrentSong() != null
+                                && musicService.getCurrentSong().id == s.id) {
+                            musicService.seekTo((int) line.timeMs);
+                        }
+                    }
+                });
+            }
+            djLyricLineViews.add(tv);
+            djLyricsContainer.addView(tv);
+        }
+        // Añade espacio final para centrar bien la última línea
+        View spacer = new View(this);
+        djLyricsContainer.addView(spacer, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(64)));
+    }
+
+    private void renderDjRequestsList() {
+        if (djRequestsContainer == null) return;
+        djRequestsContainer.removeAllViews();
+
+        int pending = 0;
+        for (DjRequest r : djRequests) {
+            if (!r.played) pending++;
+        }
+        if (djReqCountTv != null) {
+            djReqCountTv.setText("🎵 Pedidos · " + pending + " pend. / " + djRequests.size() + " total");
+        }
+
+        if (djRequests.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("La cola de pedidos está vacía.\nToca «+ Pedido» arriba para agregar canciones sin cortar la que suena.");
+            empty.setTextSize(12);
+            empty.setTextColor(Color.parseColor("#8C98A8"));
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(dp(12), dp(20), dp(12), dp(20));
+            djRequestsContainer.addView(empty);
+            return;
+        }
+
+        for (int i = 0; i < djRequests.size(); i++) {
+            final DjRequest req = djRequests.get(i);
+            final Song sg = songById.get(req.songId);
+            if (sg == null) continue;
+
+            final LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(8), dp(8), dp(6), dp(8));
+            int rowBg = req.played ? Color.parseColor("#111A16") : Color.parseColor("#18202C");
+            int rowBd = req.played ? Color.parseColor("#244432") : Color.parseColor("#273244");
+            row.setBackground(roundRect(rowBg, 12, rowBd, Math.max(1, dp(0.6f))));
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rLp.bottomMargin = dp(6);
+            row.setTag(req);
+
+            // Tirador para arrastrar y reordenar (≡)
+            TextView dragHandle = new TextView(this);
+            dragHandle.setText("≡");
+            dragHandle.setTextSize(20);
+            dragHandle.setTypeface(null, Typeface.BOLD);
+            dragHandle.setTextColor(Color.parseColor("#7D8A99"));
+            dragHandle.setGravity(Gravity.CENTER);
+            dragHandle.setPadding(dp(8), dp(4), dp(8), dp(4));
+            attachDjDragListener(dragHandle, row, req);
+            row.addView(dragHandle);
+
+            // Botón marcar / desmarcar como "Ya sonó"
+            TextView playedBtn = new TextView(this);
+            playedBtn.setText(req.played ? "✓" : "○");
+            playedBtn.setTextSize(15);
+            playedBtn.setTypeface(null, Typeface.BOLD);
+            playedBtn.setTextColor(req.played ? Color.parseColor("#81C995") : Color.parseColor("#F6AD55"));
+            playedBtn.setGravity(Gravity.CENTER);
+            playedBtn.setPadding(dp(7), dp(4), dp(7), dp(4));
+            playedBtn.setContentDescription("Marcar como ya sonó");
+            playedBtn.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    req.played = !req.played;
+                    DjRequest.save(MainActivity.this, djRequests);
+                    renderDjRequestsList();
+                    if (DjRequest.isAutoPlayRequests(MainActivity.this)) syncDjRequestsToPlaybackQueue();
+                }
+            });
+            row.addView(playedBtn);
+
+            // Título + artista + quién la pidió (tocar reproduce de una vez)
+            LinearLayout info = new LinearLayout(this);
+            info.setOrientation(LinearLayout.VERTICAL);
+            info.setPadding(dp(4), 0, dp(4), 0);
+            TextView tTv = new TextView(this);
+            tTv.setText(sg.title);
+            tTv.setTextSize(13);
+            tTv.setTypeface(null, Typeface.BOLD);
+            tTv.setTextColor(req.played ? Color.parseColor("#81C995") : Color.WHITE);
+            tTv.setMaxLines(1);
+            tTv.setEllipsize(TextUtils.TruncateAt.END);
+            info.addView(tTv);
+
+            String subTxt = sg.artist;
+            if (req.requester != null && !req.requester.isEmpty()) {
+                subTxt = "🎤 " + req.requester + " · " + sg.artist;
+            }
+            if (req.played) {
+                subTxt = "✓ Ya sonó · " + subTxt;
+            }
+            TextView sTv = new TextView(this);
+            sTv.setText(subTxt);
+            sTv.setTextSize(11);
+            sTv.setTextColor(req.played ? Color.parseColor("#5C9972") : Color.parseColor("#9BA7B4"));
+            sTv.setMaxLines(1);
+            sTv.setEllipsize(TextUtils.TruncateAt.END);
+            info.addView(sTv);
+
+            info.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    int idx = djRequests.indexOf(req);
+                    if (idx >= 0) playDjRequestAt(idx);
+                }
+            });
+            row.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            // Botón quitar pedido
+            TextView rmBtn = new TextView(this);
+            rmBtn.setText("✕");
+            rmBtn.setTextSize(14);
+            rmBtn.setTextColor(Color.parseColor("#9BA7B4"));
+            rmBtn.setPadding(dp(8), dp(6), dp(8), dp(6));
+            rmBtn.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    djRequests.remove(req);
+                    DjRequest.save(MainActivity.this, djRequests);
+                    renderDjRequestsList();
+                    if (DjRequest.isAutoPlayRequests(MainActivity.this)) syncDjRequestsToPlaybackQueue();
+                }
+            });
+            row.addView(rmBtn);
+
+            djRequestsContainer.addView(row, rLp);
+        }
+    }
+
+    private void attachDjDragListener(final View handle, final LinearLayout row, final DjRequest req) {
+        final float[] lastY = new float[1];
+        handle.setOnTouchListener(new View.OnTouchListener() {
+            @Override public boolean onTouch(View v, android.view.MotionEvent ev) {
+                if (djMainScroll == null || djRequestsContainer == null) return false;
+                int action = ev.getActionMasked();
+                if (action == android.view.MotionEvent.ACTION_DOWN) {
+                    djMainScroll.requestDisallowInterceptTouchEvent(true);
+                    lastY[0] = ev.getRawY();
+                    row.setBackground(roundRect(Color.parseColor("#21344D"), 12, Color.parseColor("#1A73E8"), Math.max(1, dp(1.2f))));
+                    if (Build.VERSION.SDK_INT >= 21) row.setElevation(dp(6));
+                    return true;
+                } else if (action == android.view.MotionEvent.ACTION_MOVE) {
+                    float dy = ev.getRawY() - lastY[0];
+                    int threshold = Math.max(dp(44), row.getHeight());
+                    int idx = djRequests.indexOf(req);
+                    if (idx < 0) return true;
+                    if (dy > threshold && idx < djRequests.size() - 1) {
+                        djRequests.remove(idx);
+                        djRequests.add(idx + 1, req);
+                        djRequestsContainer.removeView(row);
+                        djRequestsContainer.addView(row, idx + 1);
+                        lastY[0] = ev.getRawY();
+                    } else if (dy < -threshold && idx > 0) {
+                        djRequests.remove(idx);
+                        djRequests.add(idx - 1, req);
+                        djRequestsContainer.removeView(row);
+                        djRequestsContainer.addView(row, idx - 1);
+                        lastY[0] = ev.getRawY();
+                    }
+                    return true;
+                } else if (action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL) {
+                    djMainScroll.requestDisallowInterceptTouchEvent(false);
+                    if (Build.VERSION.SDK_INT >= 21) row.setElevation(0);
+                    DjRequest.save(MainActivity.this, djRequests);
+                    renderDjRequestsList();
+                    if (DjRequest.isAutoPlayRequests(MainActivity.this)) syncDjRequestsToPlaybackQueue();
+                    return true;
+                }
+                return false;
+            }
+        });
+    }
+
+    private void playDjRequestAt(int index) {
+        if (musicService == null || index < 0 || index >= djRequests.size()) return;
+        DjRequest req = djRequests.get(index);
+        Song sg = songById.get(req.songId);
+        if (sg == null) {
+            Toast.makeText(this, "No se encontró el archivo de esta canción", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        req.played = true;
+        DjRequest.save(this, djRequests);
+        List<Song> queueToPlay = new ArrayList<>();
+        queueToPlay.add(sg);
+        if (DjRequest.isAutoPlayRequests(this)) {
+            for (DjRequest other : djRequests) {
+                if (!other.played && other != req) {
+                    Song os = songById.get(other.songId);
+                    if (os != null && os.id != sg.id) queueToPlay.add(os);
+                }
+            }
+        }
+        musicService.playQueue(queueToPlay, 0);
+        renderDjRequestsList();
+        updatePlayerProgress();
+    }
+
+    private void playNextFromDjMode() {
+        if (musicService == null) return;
+        if (DjRequest.isAutoPlayRequests(this)) {
+            for (int i = 0; i < djRequests.size(); i++) {
+                if (!djRequests.get(i).played) {
+                    playDjRequestAt(i);
+                    return;
+                }
+            }
+        }
+        musicService.playNext(false);
+        updatePlayerProgress();
+    }
+
+    private void syncDjRequestsToPlaybackQueue() {
+        if (musicService == null || djModeDialog == null || !djModeDialog.isShowing()) return;
+        List<Song> pendingSongs = new ArrayList<>();
+        Song cur = musicService.getCurrentSong();
+        if (cur != null) pendingSongs.add(cur);
+        for (DjRequest r : djRequests) {
+            if (r.played) continue;
+            Song sg = songById.get(r.songId);
+            if (sg != null && (cur == null || sg.id != cur.id)) {
+                pendingSongs.add(sg);
+            }
+        }
+        if (pendingSongs.size() > 1) {
+            musicService.syncQueueWithoutInterrupt(pendingSongs);
+        }
+    }
+
+    private void showAddDjRequestPicker() {
+        if (allSongs.isEmpty()) {
+            Toast.makeText(this, "No hay canciones cargadas", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(16), dp(16), dp(16), dp(12));
+        box.setBackground(roundRect(Color.parseColor("#121721"), 18, Color.parseColor("#2A3342"), Math.max(1, dp(0.9f))));
+
+        TextView t = new TextView(this);
+        t.setText("+ Agregar a la cola de pedidos");
+        t.setTextSize(17);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(Color.WHITE);
+        box.addView(t);
+
+        TextView sub = new TextView(this);
+        sub.setText("No interrumpe la canción que está sonando.");
+        sub.setTextSize(12);
+        sub.setTextColor(Color.parseColor("#9BA7B4"));
+        sub.setPadding(0, dp(2), 0, dp(8));
+        box.addView(sub);
+
+        final EditText whoEt = new EditText(this);
+        whoEt.setHint("¿Quién la pide? (opcional, ej. Carlos)");
+        whoEt.setTextSize(13);
+        whoEt.setTextColor(Color.WHITE);
+        whoEt.setHintTextColor(Color.parseColor("#6E7B8B"));
+        whoEt.setSingleLine(true);
+        whoEt.setPadding(dp(10), dp(8), dp(10), dp(8));
+        whoEt.setBackground(roundRect(Color.parseColor("#0D1118"), 10, Color.parseColor("#2A3342"), Math.max(1, dp(0.75f))));
+        LinearLayout.LayoutParams wLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        wLp.bottomMargin = dp(8);
+        box.addView(whoEt, wLp);
+
+        final EditText searchEt = new EditText(this);
+        searchEt.setHint("🔍 Buscar canción o artista…");
+        searchEt.setTextSize(13);
+        searchEt.setTextColor(Color.WHITE);
+        searchEt.setHintTextColor(Color.parseColor("#6E7B8B"));
+        searchEt.setSingleLine(true);
+        searchEt.setPadding(dp(10), dp(8), dp(10), dp(8));
+        searchEt.setBackground(roundRect(Color.parseColor("#0D1118"), 10, Color.parseColor("#1A73E8"), Math.max(1, dp(0.75f))));
+        box.addView(searchEt, wLp);
+
+        final ScrollView sv = new ScrollView(this);
+        final LinearLayout results = new LinearLayout(this);
+        results.setOrientation(LinearLayout.VERTICAL);
+        sv.addView(results);
+        int maxH = Math.min((int) (getResources().getDisplayMetrics().heightPixels * 0.48f), dp(340));
+        box.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxH));
+
+        final Runnable fillResults = new Runnable() {
+            @Override public void run() {
+                results.removeAllViews();
+                String q = searchEt.getText() != null ? searchEt.getText().toString().trim() : "";
+                List<Song> matches = new ArrayList<>();
+                if (q.isEmpty()) {
+                    for (int i = 0; i < Math.min(40, allSongs.size()); i++) matches.add(allSongs.get(i));
+                } else {
+                    for (Song s : allSongs) {
+                        if (SearchHelper.scoreSong(s, q) > 0) matches.add(s);
+                        if (matches.size() >= 50) break;
+                    }
+                }
+                if (matches.isEmpty()) {
+                    TextView em = new TextView(MainActivity.this);
+                    em.setText("Sin coincidencias para «" + q + "»");
+                    em.setTextSize(13);
+                    em.setTextColor(Color.parseColor("#8C98A8"));
+                    em.setPadding(dp(8), dp(16), dp(8), dp(16));
+                    results.addView(em);
+                    return;
+                }
+                for (final Song s : matches) {
+                    TextView row = new TextView(MainActivity.this);
+                    row.setText("♪  " + s.title + "\n     " + s.artist);
+                    row.setTextSize(13);
+                    row.setTextColor(Color.WHITE);
+                    row.setPadding(dp(10), dp(8), dp(10), dp(8));
+                    row.setBackground(roundRect(Color.parseColor("#18202C"), 10, Color.parseColor("#242D3B"), Math.max(1, dp(0.6f))));
+                    LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    rlp.bottomMargin = dp(5);
+                    row.setOnClickListener(new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            String who = whoEt.getText() != null ? whoEt.getText().toString().trim() : "";
+                            djRequests.add(new DjRequest(s.id, who, false, System.currentTimeMillis()));
+                            DjRequest.save(MainActivity.this, djRequests);
+                            renderDjRequestsList();
+                            if (DjRequest.isAutoPlayRequests(MainActivity.this)) syncDjRequestsToPlaybackQueue();
+                            Toast.makeText(MainActivity.this, "Pedido agregado: " + s.title + " ✓", Toast.LENGTH_SHORT).show();
+                            dlg.dismiss();
+                        }
+                    });
+                    results.addView(row, rlp);
+                }
+            }
+        };
+        fillResults.run();
+
+        searchEt.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(android.text.Editable s) { fillResults.run(); }
+        });
+
+        TextView close = new TextView(this);
+        close.setText("Cerrar");
+        close.setGravity(Gravity.CENTER);
+        close.setTextSize(14);
+        close.setTypeface(null, Typeface.BOLD);
+        close.setTextColor(Color.parseColor("#9BA7B4"));
+        close.setPadding(dp(8), dp(10), dp(8), dp(2));
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); }
+        });
+        box.addView(close);
+        showRoundedDialog(dlg, box);
     }
 
     // ---- v3.5 (Bloque 5): Estadísticas (Mes/Año/Todo), Listas Inteligentes y Copia Automática ----
