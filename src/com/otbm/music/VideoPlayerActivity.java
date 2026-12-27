@@ -115,11 +115,17 @@ public class VideoPlayerActivity extends Activity implements SurfaceHolder.Callb
     private float lastTapX = 0f;
     private boolean hold2xActive = false;
     private float preHoldSpeed = 1.0f;
+    // v3.9: motor híbrido MediaPlayer / LibVLC (HW+SW) + modo audio en segundo plano
+    private VlcVideoHelper vlcHelper;
+    private boolean useVlcEngine = false;
+    private boolean vlcHwDecode = true;
+    private boolean bgAudioMode = false;
+    private TextView engineBtn, bgAudioBtn;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable hold2xTask = new Runnable() {
         @Override public void run() {
-            if (!screenLocked && gestureMode == 0 && player != null && isPrepared && player.isPlaying()) {
+            if (!screenLocked && gestureMode == 0 && vIsPlaying()) {
                 hold2xActive = true;
                 preHoldSpeed = playbackSpeed;
                 applyTempSpeed(2.0f);
@@ -142,7 +148,7 @@ public class VideoPlayerActivity extends Activity implements SurfaceHolder.Callb
     private final Runnable hideTask = new Runnable() {
         @Override
         public void run() {
-            if (isPrepared && player != null && player.isPlaying()) {
+            if (vIsPlaying()) {
                 setControlsVisible(false);
             }
         }
@@ -249,11 +255,26 @@ public class VideoPlayerActivity extends Activity implements SurfaceHolder.Callb
         titleTv.setPadding(dp(10), 0, dp(10), 0);
         topBar.addView(titleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        engineBtn = makePill("HW", 0x5534A853);
+        engineBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (!useVlcEngine) {
+                    switchToVlcEngine(true);
+                } else if (vlcHwDecode) {
+                    switchToVlcEngine(false);
+                } else {
+                    switchToNativeEngine();
+                }
+                scheduleHide();
+            }
+        });
+        topBar.addView(engineBtn);
+
         TextView castBtn = makePill("📺 TV", 0x551A73E8);
         castBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { showCastDialog(); }
         });
-        topBar.addView(castBtn);
+        topBar.addView(castBtn, gapLeft(6));
 
         TextView shareBtn = makePill("📤", 0x33FFFFFF);
         shareBtn.setOnClickListener(new View.OnClickListener() {
@@ -391,6 +412,19 @@ public class VideoPlayerActivity extends Activity implements SurfaceHolder.Callb
             }
         });
         chipRow.addView(lockBtn, gapLeft(6));
+
+        bgAudioBtn = makePill("🎧 2.º", 0x33FFFFFF);
+        bgAudioBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                bgAudioMode = !bgAudioMode;
+                bgAudioBtn.setBackground(roundRect(bgAudioMode ? 0xFF34A853 : 0x33FFFFFF, 14));
+                Toast.makeText(VideoPlayerActivity.this,
+                        bgAudioMode ? "Audio en 2.º plano ACTIVADO (sigue sonando al salir)" : "Audio en 2.º plano desactivado",
+                        Toast.LENGTH_SHORT).show();
+                scheduleHide();
+            }
+        });
+        chipRow.addView(bgAudioBtn, gapLeft(6));
         bottomBar.addView(chipRow, crLp);
 
         // SeekBar + tiempos
@@ -412,7 +446,7 @@ public class VideoPlayerActivity extends Activity implements SurfaceHolder.Callb
             }
             @Override public void onStopTrackingTouch(SeekBar sb) {
                 seeking = false;
-                if (player != null && isPrepared) player.seekTo(sb.getProgress());
+                vSeekTo(sb.getProgress());
                 scheduleHide();
             }
         });
@@ -434,7 +468,7 @@ public class VideoPlayerActivity extends Activity implements SurfaceHolder.Callb
         TextView rewBtn = makePill("−10s", 0x33FFFFFF);
         rewBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                if (player != null && isPrepared) player.seekTo(Math.max(0, player.getCurrentPosition() - 10000));
+                vSeekTo(Math.max(0, vGetPos() - 10000));
                 scheduleHide();
             }
         });
@@ -454,7 +488,7 @@ public class VideoPlayerActivity extends Activity implements SurfaceHolder.Callb
         TextView fwdBtn = makePill("+10s", 0x33FFFFFF);
         fwdBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                if (player != null && isPrepared) player.seekTo(Math.min(player.getDuration(), player.getCurrentPosition() + 10000));
+                vSeekTo(Math.min(Math.max(1, vGetDur()), vGetPos() + 10000));
                 scheduleHide();
             }
         });
@@ -540,7 +574,7 @@ public class VideoPlayerActivity extends Activity implements SurfaceHolder.Callb
             WindowManager.LayoutParams lp = getWindow().getAttributes();
             startBright = lp.screenBrightness < 0 ? 0.5f : lp.screenBrightness;
             startVol = audioManager != null ? audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) : 0;
-            startSeekMs = (player != null && isPrepared) ? player.getCurrentPosition() : 0;
+            startSeekMs = vGetPos();
             handler.removeCallbacks(hold2xTask);
             handler.postDelayed(hold2xTask, 520);
         } else if (action == MotionEvent.ACTION_MOVE) {
@@ -572,11 +606,11 @@ public class VideoPlayerActivity extends Activity implements SurfaceHolder.Callb
                 audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, nv, 0);
                 gestureHud.setText("🔊 Volumen " + Math.round(nv * 100f / Math.max(1, max)) + "%");
                 gestureHud.setVisibility(View.VISIBLE);
-            } else if (gestureMode == 3 && player != null && isPrepared) {
-                int dur = Math.max(1, player.getDuration());
+            } else if (gestureMode == 3 && vGetDur() > 0) {
+                int dur = Math.max(1, vGetDur());
                 int deltaMs = Math.round((dx / w) * 90000f);
                 int target = Math.max(0, Math.min(dur, startSeekMs + deltaMs));
-                player.seekTo(target);
+                vSeekTo(target);
                 gestureHud.setText((deltaMs >= 0 ? "⏩ " : "⏪ ") + fmtMs(target));
                 gestureHud.setVisibility(View.VISIBLE);
             } else if (gestureMode == 4) {
@@ -598,13 +632,12 @@ public class VideoPlayerActivity extends Activity implements SurfaceHolder.Callb
             gestureHud.setVisibility(View.GONE);
             if (gestureMode == 0 && action == MotionEvent.ACTION_UP) {
                 long now = System.currentTimeMillis();
-                if (now - lastTapMs < 300 && Math.abs(downX - lastTapX) < w * 0.35f
-                        && player != null && isPrepared) {
-                    int dur = Math.max(1, player.getDuration());
+                if (now - lastTapMs < 300 && Math.abs(downX - lastTapX) < w * 0.35f && vGetDur() > 0) {
+                    int dur = Math.max(1, vGetDur());
                     boolean forward = downX >= w / 2f;
                     int delta = forward ? 10000 : -10000;
-                    int target = Math.max(0, Math.min(dur, player.getCurrentPosition() + delta));
-                    player.seekTo(target);
+                    int target = Math.max(0, Math.min(dur, vGetPos() + delta));
+                    vSeekTo(target);
                     gestureHud.setText(forward ? "⏩ +10s" : "⏪ −10s");
                     gestureHud.setVisibility(View.VISIBLE);
                     handler.postDelayed(new Runnable() {
@@ -625,6 +658,10 @@ public class VideoPlayerActivity extends Activity implements SurfaceHolder.Callb
     }
 
     private void applyTempSpeed(float spd) {
+        if (useVlcEngine && vlcHelper != null) {
+            vlcHelper.setRate(spd);
+            return;
+        }
         if (player == null || !isPrepared || Build.VERSION.SDK_INT < 23) return;
         try {
             PlaybackParams pp = player.getPlaybackParams();
@@ -658,7 +695,7 @@ public class VideoPlayerActivity extends Activity implements SurfaceHolder.Callb
     @Override
     protected void onUserLeaveHint() {
         super.onUserLeaveHint();
-        if (Build.VERSION.SDK_INT >= 26 && player != null && isPrepared && player.isPlaying() && !isFinishing()) {
+        if (!bgAudioMode && Build.VERSION.SDK_INT >= 26 && vIsPlaying() && !isFinishing()) {
             enterPipSafely();
         }
     }
@@ -761,6 +798,10 @@ public class VideoPlayerActivity extends Activity implements SurfaceHolder.Callb
     }
 
     private void applySpeed() {
+        if (useVlcEngine && vlcHelper != null) {
+            vlcHelper.setRate(playbackSpeed);
+            return;
+        }
         if (player == null || !isPrepared) return;
         try {
             PlaybackParams pp = player.getPlaybackParams();
@@ -770,20 +811,120 @@ public class VideoPlayerActivity extends Activity implements SurfaceHolder.Callb
         } catch (Exception ignored) {}
     }
 
+    private boolean vIsPlaying() {
+        if (useVlcEngine) return vlcHelper != null && vlcHelper.isPlaying();
+        return player != null && isPrepared && player.isPlaying();
+    }
+
+    private int vGetPos() {
+        if (useVlcEngine) return vlcHelper != null ? vlcHelper.getCurrentPosition() : 0;
+        return (player != null && isPrepared) ? player.getCurrentPosition() : 0;
+    }
+
+    private int vGetDur() {
+        if (useVlcEngine) return vlcHelper != null ? vlcHelper.getDuration() : 0;
+        return (player != null && isPrepared) ? player.getDuration() : 0;
+    }
+
+    private void vSeekTo(int ms) {
+        if (useVlcEngine) {
+            if (vlcHelper != null) vlcHelper.seekTo(ms);
+            return;
+        }
+        if (player != null && isPrepared) player.seekTo(ms);
+    }
+
+    private void updateEngineChipLabel() {
+        if (engineBtn == null) return;
+        if (!useVlcEngine) {
+            engineBtn.setText("HW");
+            engineBtn.setBackground(roundRect(0x5534A853, 14));
+        } else if (vlcHwDecode) {
+            engineBtn.setText("VLC·HW");
+            engineBtn.setBackground(roundRect(0x661A73E8, 14));
+        } else {
+            engineBtn.setText("VLC·SW");
+            engineBtn.setBackground(roundRect(0x66F6AD55, 14));
+        }
+    }
+
+    private void switchToNativeEngine() {
+        int keepPos = vGetPos();
+        if (keepPos > 2000) videoPosSp.edit().putInt("v_" + videoId, keepPos).apply();
+        useVlcEngine = false;
+        updateEngineChipLabel();
+        if (surfaceHolder != null) initPlayer(surfaceHolder);
+        Toast.makeText(this, "Motor nativo HW activado", Toast.LENGTH_SHORT).show();
+    }
+
+    private void switchToVlcEngine(boolean hwDecode) {
+        int keepPos = vGetPos();
+        if (keepPos <= 0) keepPos = videoPosSp.getInt("v_" + videoId, 0);
+        releasePlayer();
+        useVlcEngine = true;
+        vlcHwDecode = hwDecode;
+        updateEngineChipLabel();
+        if (surfaceView == null) return;
+        final int startPos = keepPos;
+        try {
+            vlcHelper = new VlcVideoHelper(this, new VlcVideoHelper.Listener() {
+                @Override public void onPlaying() {
+                    isPrepared = true;
+                    if (playPauseBtn != null) playPauseBtn.setText("⏸");
+                    int dur = vGetDur();
+                    if (dur > 0 && totTimeTv != null) totTimeTv.setText(fmtMs(dur));
+                    scheduleHide();
+                }
+                @Override public void onPaused() {
+                    if (playPauseBtn != null) playPauseBtn.setText("▶");
+                }
+                @Override public void onEnded() {
+                    if (playPauseBtn != null) playPauseBtn.setText("▶");
+                    videoPosSp.edit().remove("v_" + videoId).apply();
+                    setControlsVisible(true);
+                }
+                @Override public void onError(String message) {
+                    if (vlcHwDecode) {
+                        // Reintento automático a decodificación por software LibVLC
+                        switchToVlcEngine(false);
+                    } else {
+                        Toast.makeText(VideoPlayerActivity.this, message, Toast.LENGTH_LONG).show();
+                    }
+                }
+                @Override public void onVideoSize(int width, int height) {
+                    videoW = width;
+                    videoH = height;
+                    applyVideoTransform();
+                }
+            });
+            vlcHelper.play(surfaceView, videoPath, videoUri, startPos, playbackSpeed, hwDecode);
+            Toast.makeText(this, hwDecode ? "LibVLC (HW) activado" : "LibVLC (SW multinúcleo) activado", Toast.LENGTH_SHORT).show();
+        } catch (Throwable t) {
+            Toast.makeText(this, "No se pudo iniciar LibVLC: " + t.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
-        initPlayer(holder);
+        if (useVlcEngine) {
+            if (vlcHelper == null) switchToVlcEngine(vlcHwDecode);
+        } else {
+            initPlayer(holder);
+        }
     }
 
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+        if (useVlcEngine && vlcHelper != null) vlcHelper.updateWindowSize(width, height);
         applyVideoTransform();
     }
 
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
         saveVideoPos();
-        releasePlayer();
+        if (!bgAudioMode) {
+            releasePlayer();
+        }
     }
 
     private void initPlayer(SurfaceHolder holder) {
@@ -835,20 +976,30 @@ public class VideoPlayerActivity extends Activity implements SurfaceHolder.Callb
             player.setOnErrorListener(new MediaPlayer.OnErrorListener() {
                 @Override
                 public boolean onError(MediaPlayer mp, int what, int extra) {
-                    Toast.makeText(VideoPlayerActivity.this,
-                            "Android no pudo decodificar este formato de video. Formatos avanzados (MKV AC3 / AVI / DVD ISO) requieren LibVLC.",
-                            Toast.LENGTH_LONG).show();
+                    // Fallback automático transparente a LibVLC real (MKV AC3/DTS, AVI, M2TS...)
+                    switchToVlcEngine(true);
                     return true;
                 }
             });
             player.prepareAsync();
         } catch (Exception e) {
-            Toast.makeText(this, "No se pudo abrir el video", Toast.LENGTH_LONG).show();
-            finish();
+            // Intenta abrir directamente con LibVLC antes de rendirse
+            switchToVlcEngine(true);
         }
     }
 
     private void togglePlayPause() {
+        if (useVlcEngine && vlcHelper != null) {
+            if (vlcHelper.isPlaying()) {
+                vlcHelper.pause();
+                saveVideoPos();
+                playPauseBtn.setText("▶");
+            } else {
+                vlcHelper.resume();
+                playPauseBtn.setText("⏸");
+            }
+            return;
+        }
         if (player == null || !isPrepared) return;
         if (player.isPlaying()) {
             player.pause();
@@ -861,9 +1012,10 @@ public class VideoPlayerActivity extends Activity implements SurfaceHolder.Callb
     }
 
     private void updateProgressAndSubs() {
-        if (player == null || !isPrepared) return;
-        int pos = player.getCurrentPosition();
-        int dur = Math.max(1, player.getDuration());
+        if (!useVlcEngine && (player == null || !isPrepared)) return;
+        if (useVlcEngine && vlcHelper == null) return;
+        int pos = vGetPos();
+        int dur = Math.max(1, vGetDur());
         if (!seeking) {
             seekBar.setMax(dur);
             seekBar.setProgress(pos);
@@ -982,7 +1134,35 @@ public class VideoPlayerActivity extends Activity implements SurfaceHolder.Callb
             }));
         }
 
-        if (player != null && isPrepared) {
+        if (useVlcEngine && vlcHelper != null) {
+            org.videolan.libvlc.MediaPlayer.TrackDescription[] aTracks = vlcHelper.getAudioTracks();
+            if (aTracks != null) {
+                for (final org.videolan.libvlc.MediaPlayer.TrackDescription td : aTracks) {
+                    if (td == null || td.id < 0) continue;
+                    box.addView(makeDlgBtn("🎧 Audio (VLC): " + td.name, 0xFF2D3540, new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            if (vlcHelper != null) vlcHelper.setAudioTrack(td.id);
+                            Toast.makeText(VideoPlayerActivity.this, "Audio: " + td.name, Toast.LENGTH_SHORT).show();
+                            dlg.dismiss();
+                        }
+                    }));
+                }
+            }
+            org.videolan.libvlc.MediaPlayer.TrackDescription[] sTracks = vlcHelper.getSpuTracks();
+            if (sTracks != null) {
+                for (final org.videolan.libvlc.MediaPlayer.TrackDescription td : sTracks) {
+                    if (td == null) continue;
+                    String label = td.id == -1 ? "🚫 Subt. VLC: Desactivados" : "💬 Subt. VLC: " + td.name;
+                    box.addView(makeDlgBtn(label, 0xFF2D3540, new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            if (vlcHelper != null) vlcHelper.setSpuTrack(td.id);
+                            Toast.makeText(VideoPlayerActivity.this, td.id == -1 ? "Subtítulos VLC apagados" : "Subtítulos: " + td.name, Toast.LENGTH_SHORT).show();
+                            dlg.dismiss();
+                        }
+                    }));
+                }
+            }
+        } else if (player != null && isPrepared) {
             try {
                 MediaPlayer.TrackInfo[] infos = player.getTrackInfo();
                 for (int k = 0; k < infos.length; k++) {
@@ -1335,17 +1515,18 @@ public class VideoPlayerActivity extends Activity implements SurfaceHolder.Callb
     }
 
     private void saveVideoPos() {
-        if (player != null && isPrepared && videoId >= 0) {
+        if (videoId >= 0) {
             try {
-                int p = player.getCurrentPosition();
-                int d = player.getDuration();
-                if (p > 2000 && p < d - 3000) videoPosSp.edit().putInt("v_" + videoId, p).apply();
+                int p = vGetPos();
+                int d = vGetDur();
+                if (p > 2000 && d > 0 && p < d - 3000) videoPosSp.edit().putInt("v_" + videoId, p).apply();
             } catch (Exception ignored) {}
         }
     }
 
     private void releasePlayer() {
         isPrepared = false;
+        if (vlcHelper != null) { try { vlcHelper.release(); } catch (Exception ignored) {} vlcHelper = null; }
         if (virtualizer != null) { try { virtualizer.release(); } catch (Exception ignored) {} virtualizer = null; }
         if (reverb != null) { try { reverb.release(); } catch (Exception ignored) {} reverb = null; }
         if (player != null) { try { player.release(); } catch (Exception ignored) {} player = null; }

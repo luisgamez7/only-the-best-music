@@ -175,6 +175,8 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     private long dlgTranslationSongId = -1L;
     private String dlgLastTranslationText = "";
     private boolean dlgTranslationShown = false;
+    private LinearLayout dlgRoot;
+    private long dlgPaletteSongId = -1L;
     private Uri pendingExternalAudioUri;
     private ImageView dlgArtImage;
     private TextView dlgOnlyMarkedBtn, dlgRepeatBtn, dlgShuffleBtn;
@@ -1241,12 +1243,30 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
         titleRow.setPadding(dp(16), dp(4), dp(12), dp(6));
 
+        LinearLayout titleWrap = new LinearLayout(this);
+        titleWrap.setOrientation(LinearLayout.HORIZONTAL);
+        titleWrap.setGravity(Gravity.CENTER_VERTICAL);
+
         TextView appTitle = new TextView(this);
         appTitle.setText("Only The Best Music");
         appTitle.setTextSize(17);
         appTitle.setTypeface(null, Typeface.BOLD);
         appTitle.setTextColor(cText);
-        titleRow.addView(appTitle, new LinearLayout.LayoutParams(
+        titleWrap.addView(appTitle);
+
+        TextView verBadge = new TextView(this);
+        verBadge.setText("v3.9");
+        verBadge.setTextSize(10);
+        verBadge.setTypeface(null, Typeface.BOLD);
+        verBadge.setTextColor(cGreen);
+        verBadge.setPadding(dp(7), dp(2), dp(7), dp(2));
+        verBadge.setBackground(roundRect(cGreenSoft, 10, 0, 0));
+        LinearLayout.LayoutParams vbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        vbLp.leftMargin = dp(7);
+        titleWrap.addView(verBadge, vbLp);
+
+        titleRow.addView(titleWrap, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView sortBtn = new TextView(this);
@@ -1322,6 +1342,52 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         chipScroll.setHorizontalScrollBarEnabled(false);
         chipScroll.addView(modeRow);
         page.addView(chipScroll);
+
+        // v3.9: Accesos rápidos a la vista (sin esconder tus funciones estrella)
+        LinearLayout quickRow = new LinearLayout(this);
+        quickRow.setOrientation(LinearLayout.HORIZONTAL);
+        quickRow.setPadding(dp(16), 0, dp(16), dp(8));
+
+        TextView qDj = makeQuickActionPill("🎧 Modo DJ", Color.parseColor("#1D3D2B"), Color.parseColor("#81C995"));
+        qDj.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { openDjModeDialog(); }
+        });
+        quickRow.addView(qDj, makeQuickLp(dp(7)));
+
+        TextView qSmart = makeQuickActionPill("🧠 Inteligentes", cPrimarySoft, cPrimary);
+        qSmart.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showSmartPlaylistsDialog(); }
+        });
+        quickRow.addView(qSmart, makeQuickLp(dp(7)));
+
+        TextView qStats = makeQuickActionPill("📊 Stats", cSurfaceAlt, cText);
+        qStats.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showListeningStatsDialog(0); }
+        });
+        quickRow.addView(qStats, makeQuickLp(dp(7)));
+
+        TextView qBackup = makeQuickActionPill("♻ Copia", cSurfaceAlt, cText);
+        qBackup.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showAutoBackupDialog(); }
+        });
+        quickRow.addView(qBackup, makeQuickLp(dp(7)));
+
+        TextView qLyrics = makeQuickActionPill("📝 Letras", cSurfaceAlt, cText);
+        qLyrics.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (musicService != null && musicService.getCurrentSong() != null) {
+                    showLyricsDialog(musicService.getCurrentSong());
+                } else {
+                    Toast.makeText(MainActivity.this, "Reproduce una canción primero", Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+        quickRow.addView(qLyrics, makeQuickLp(0));
+
+        HorizontalScrollView quickScroll = new HorizontalScrollView(this);
+        quickScroll.setHorizontalScrollBarEnabled(false);
+        quickScroll.addView(quickRow);
+        page.addView(quickScroll);
 
         // Barra superior para modos especiales (Listas / Historial / SD-USB / Subvistas)
         final List<Song> currentSongList = getDisplayedExploreSongs();
@@ -3245,6 +3311,8 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(cBg);
         root.setPadding(dp(20), dp(18), dp(20), dp(22));
+        dlgRoot = root;
+        dlgPaletteSongId = -1L;
 
         // Barra superior
         LinearLayout top = new LinearLayout(this);
@@ -3820,6 +3888,80 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         return tv;
     }
 
+    private TextView makeQuickActionPill(String label, int bg, int fg) {
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextSize(12);
+        tv.setTypeface(null, Typeface.BOLD);
+        tv.setTextColor(fg);
+        tv.setGravity(Gravity.CENTER);
+        tv.setPadding(dp(11), dp(6), dp(11), dp(6));
+        tv.setBackground(roundRect(bg, 14, cBorder, Math.max(1, dp(0.6f))));
+        return tv;
+    }
+
+    private LinearLayout.LayoutParams makeQuickLp(int rightMarginPx) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.rightMargin = rightMarginPx;
+        return lp;
+    }
+
+    private void applyDynamicPlayerTheme(Song song, android.graphics.Bitmap art) {
+        if (dlgRoot == null || playerDialog == null || !playerDialog.isShowing() || song == null) return;
+        if (dlgPaletteSongId == song.id) return;
+        dlgPaletteSongId = song.id;
+
+        PaletteHelper.ThemeColors tc = PaletteHelper.extractFromBitmap(art);
+        Window pdw = playerDialog.getWindow();
+        if (tc == null) {
+            dlgRoot.setBackgroundColor(cBg);
+            if (dlgTitle != null) dlgTitle.setTextColor(cText);
+            if (dlgMeta != null) dlgMeta.setTextColor(cTextMuted);
+            if (dlgCurTime != null) dlgCurTime.setTextColor(cTextMuted);
+            if (dlgTotTime != null) dlgTotTime.setTextColor(cTextMuted);
+            if (dlgPlayBtn != null) dlgPlayBtn.setBackground(roundRect(cPrimary, 36, 0, 0));
+            if (Build.VERSION.SDK_INT >= 21 && dlgSeekBar != null) {
+                dlgSeekBar.setProgressTintList(android.content.res.ColorStateList.valueOf(cPrimary));
+                dlgSeekBar.setThumbTintList(android.content.res.ColorStateList.valueOf(cPrimary));
+            }
+            if (pdw != null && Build.VERSION.SDK_INT >= 21) {
+                pdw.setStatusBarColor(cBg);
+                pdw.setNavigationBarColor(cBg);
+                View pDecor = pdw.getDecorView();
+                int pf = pDecor.getSystemUiVisibility();
+                if (prefs.isDarkTheme()) pf &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                else pf |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                pDecor.setSystemUiVisibility(pf);
+            }
+            return;
+        }
+
+        android.graphics.drawable.GradientDrawable gd = new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{tc.topColor, tc.midColor, tc.bottomColor});
+        dlgRoot.setBackground(gd);
+
+        if (dlgTitle != null) dlgTitle.setTextColor(Color.WHITE);
+        if (dlgMeta != null) dlgMeta.setTextColor(Color.parseColor("#C9D1D9"));
+        if (dlgCurTime != null) dlgCurTime.setTextColor(Color.parseColor("#B6C0CC"));
+        if (dlgTotTime != null) dlgTotTime.setTextColor(Color.parseColor("#B6C0CC"));
+        if (dlgPlayBtn != null) {
+            dlgPlayBtn.setBackground(roundRect(tc.accentColor, 36, 0, 0));
+        }
+        if (Build.VERSION.SDK_INT >= 21 && dlgSeekBar != null) {
+            dlgSeekBar.setProgressTintList(android.content.res.ColorStateList.valueOf(tc.accentColor));
+            dlgSeekBar.setThumbTintList(android.content.res.ColorStateList.valueOf(Color.WHITE));
+            dlgSeekBar.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(0x44FFFFFF));
+        }
+        if (pdw != null && Build.VERSION.SDK_INT >= 21) {
+            pdw.setStatusBarColor(tc.topColor);
+            pdw.setNavigationBarColor(tc.bottomColor);
+            View pDecor = pdw.getDecorView();
+            pDecor.setSystemUiVisibility(pDecor.getSystemUiVisibility() & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+        }
+    }
+
     private void updatePlayerDialogContent() {
         if (playerDialog == null || !playerDialog.isShowing() || musicService == null) return;
         Song s = musicService.getCurrentSong();
@@ -3860,21 +4002,25 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         dlgPlayBtn.setText(musicService.isPlaying() ? "⏸" : "▶");
 
         if (dlgArtImage != null && dlgFallbackIcon != null) {
+            final Song fSong = s;
             android.graphics.Bitmap exactHd = ArtworkLoader.getExactCached(s, ArtworkLoader.BUCKET_LARGE);
             if (exactHd != null) {
                 dlgArtImage.setTag(null);
                 dlgArtImage.setImageBitmap(exactHd);
                 dlgArtImage.setVisibility(View.VISIBLE);
                 dlgFallbackIcon.setVisibility(View.GONE);
+                applyDynamicPlayerTheme(s, exactHd);
             } else {
                 android.graphics.Bitmap quickThumb = ArtworkLoader.getCached(s, ArtworkLoader.BUCKET_SMALL);
                 if (quickThumb != null) {
                     dlgArtImage.setImageBitmap(quickThumb);
                     dlgArtImage.setVisibility(View.VISIBLE);
                     dlgFallbackIcon.setVisibility(View.GONE);
+                    applyDynamicPlayerTheme(s, quickThumb);
                 } else {
                     dlgArtImage.setVisibility(View.GONE);
                     dlgFallbackIcon.setVisibility(View.VISIBLE);
+                    applyDynamicPlayerTheme(s, null);
                 }
                 ArtworkLoader.loadInto(this, s, ArtworkLoader.BUCKET_LARGE, true, dlgArtImage, new ArtworkLoader.Callback() {
                     @Override
@@ -3882,6 +4028,11 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                         if (dlgArtImage != null && dlgFallbackIcon != null) {
                             dlgArtImage.setVisibility(bmp != null ? View.VISIBLE : View.GONE);
                             dlgFallbackIcon.setVisibility(bmp != null ? View.GONE : View.VISIBLE);
+                        }
+                        if (musicService != null && musicService.getCurrentSong() != null
+                                && musicService.getCurrentSong().id == fSong.id) {
+                            dlgPaletteSongId = -1L;
+                            applyDynamicPlayerTheme(fSong, bmp);
                         }
                     }
                 });
@@ -7037,7 +7188,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 updatePlayerDialogContent();
             }
         }));
-        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v3.8)", cText, new View.OnClickListener() {
+        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v3.9)", cText, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 dlg.dismiss();
                 showAboutChangelogDialog();
@@ -7223,7 +7374,12 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     }
 
     private void showAboutChangelogDialog() {
-        String log = "v3.8 — Integración Android, Video Pro, Traductor EN→ES y APK ligero por ABI\n"
+        String log = "v3.9 — Rediseño visual dinámico, accesos rápidos y Video con LibVLC real\n"
+                + "• Reproductor grande con degradado dinámico que toma el color de cada carátula (estilo Spotify/Symfonium) y tiñe el botón Play y la barra.\n"
+                + "• Accesos rápidos a la vista en Explorar: 🎧 Modo DJ, 🧠 Inteligentes, 📊 Stats, ♻ Copia y 📝 Letras + insignia v3.9 arriba.\n"
+                + "• Video híbrido con LibVLC 3.6.5 real (HW/SW): reproduce MKV con AC3/DTS, AVI, M2TS y pistas/subtítulos incrustados con botón HW/VLC y fallback automático.\n"
+                + "• Opción 🎧 2.º plano en Video para seguir escuchando el audio del video al salir.\n\n"
+                + "v3.8 — Integración Android, Video Pro, Traductor EN→ES y APK ligero por ABI\n"
                 + "• Abrir archivos externos (ACTION_VIEW): toca cualquier audio o video desde Files, WhatsApp o Telegram para abrirlo directo aquí.\n"
                 + "• Traductor opcional EN→ES bajo demanda («🌐 ES»): aparece solo en títulos estrictamente en inglés; conserva intactos título original, artista, álbum y letra; caché SQLite + glosario offline.\n"
                 + "• Video Pro: Picture-in-Picture (PiP automático y botón ⧉), doble toque ±10 s, bloqueo táctil 🔒, mantén pulsado 2x, tamaño y sincronía ms de subtítulos.\n"
