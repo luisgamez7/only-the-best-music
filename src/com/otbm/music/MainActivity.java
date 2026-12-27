@@ -83,6 +83,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     private static final int REQ_PICK_TAG_COVER = 311;
     private static final int REQ_WRITE_TAG_PERM = 312;
     private static final int REQ_EXPORT_LRC = 315;
+    private static final int REQ_IMPORT_AUTOEQ = 316;
 
     private static final int TAB_EXPLORE = 0;
     private static final int TAB_MARKED = 1;
@@ -391,6 +392,8 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             loadExternalLrcFromUri(data.getData(), pendingPickerSongId);
         } else if (requestCode == REQ_EXPORT_LRC && resultCode == RESULT_OK && data != null && data.getData() != null) {
             exportLrcToUri(data.getData());
+        } else if (requestCode == REQ_IMPORT_AUTOEQ && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            importAutoEqFromUri(data.getData());
         } else if (requestCode == REQ_PICK_SUB && resultCode == RESULT_OK && data != null && data.getData() != null) {
             loadExternalSubtitleFromUri(data.getData(), pendingPickerSongId);
         } else if (requestCode == REQ_EXPORT_BACKUP && resultCode == RESULT_OK && data != null && data.getData() != null) {
@@ -1255,7 +1258,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         titleWrap.addView(appTitle);
 
         TextView verBadge = new TextView(this);
-        verBadge.setText("v3.9");
+        verBadge.setText("v4.0");
         verBadge.setTextSize(10);
         verBadge.setTypeface(null, Typeface.BOLD);
         verBadge.setTextColor(cGreen);
@@ -1343,12 +1346,24 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         chipScroll.addView(modeRow);
         page.addView(chipScroll);
 
-        // v3.9: Accesos rápidos a la vista (sin esconder tus funciones estrella)
+        // v3.9 / v4.0: Accesos rápidos a la vista (sin esconder tus funciones estrella)
         LinearLayout quickRow = new LinearLayout(this);
         quickRow.setOrientation(LinearLayout.HORIZONTAL);
         quickRow.setPadding(dp(16), 0, dp(16), dp(8));
 
-        TextView qDj = makeQuickActionPill("🎧 Modo DJ", Color.parseColor("#1D3D2B"), Color.parseColor("#81C995"));
+        TextView qQueues = makeQuickActionPill("📚 Colas", cPrimarySoft, cPrimary);
+        qQueues.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showMultiQueueDialog(); }
+        });
+        quickRow.addView(qQueues, makeQuickLp(dp(7)));
+
+        TextView qPeq = makeQuickActionPill("🎛 PEQ / AutoEq", Color.parseColor("#1D3D2B"), Color.parseColor("#81C995"));
+        qPeq.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showParametricEqDialog(); }
+        });
+        quickRow.addView(qPeq, makeQuickLp(dp(7)));
+
+        TextView qDj = makeQuickActionPill("🎧 Modo DJ", cSurfaceAlt, cText);
         qDj.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { openDjModeDialog(); }
         });
@@ -2280,6 +2295,45 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
 
         rgCard.addView(rgToolsRow, rgtLp);
         page.addView(rgCard, rgLp);
+
+        // v4.0 — EQ Paramétrico real / AutoEq + Cadena de audio en vivo
+        LinearLayout peqCard = new LinearLayout(this);
+        peqCard.setOrientation(LinearLayout.VERTICAL);
+        peqCard.setBackground(roundRect(cSurfaceAlt, 16, cBorder, Math.max(1, dp(0.75f))));
+        peqCard.setPadding(dp(14), dp(12), dp(14), dp(12));
+        LinearLayout.LayoutParams peqLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        peqLp.topMargin = dp(8);
+
+        TextView peqTitle = new TextView(this);
+        peqTitle.setText("🎛 EQ Paramétrico y AutoEq (v4.0)");
+        peqTitle.setTextSize(14);
+        peqTitle.setTypeface(null, Typeface.BOLD);
+        peqTitle.setTextColor(cText);
+        peqCard.addView(peqTitle);
+
+        TextView chainTv = new TextView(this);
+        chainTv.setText(buildLiveAudioChainText());
+        chainTv.setTextSize(11);
+        chainTv.setTextColor(cGreen);
+        chainTv.setPadding(0, dp(4), 0, dp(8));
+        peqCard.addView(chainTv);
+
+        LinearLayout peqBtns = new LinearLayout(this);
+        peqBtns.setOrientation(LinearLayout.HORIZONTAL);
+        TextView openPeqBtn = makeSmallPill("🎛 Abrir Paramétrico / Presets", cPrimary, Color.WHITE);
+        openPeqBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showParametricEqDialog(); }
+        });
+        peqBtns.addView(openPeqBtn, makePillLp(1.3f, dp(6)));
+
+        TextView impAutoEqBtn = makeSmallPill("📂 Importar AutoEq", cGreenSoft, cGreen);
+        impAutoEqBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { launchImportAutoEqPicker(); }
+        });
+        peqBtns.addView(impAutoEqBtn, makePillLp(1f, 0));
+        peqCard.addView(peqBtns);
+        page.addView(peqCard, peqLp);
 
         // v3.1 (Bloque 1) — Motor de audio universal (LibVLC)
         LinearLayout engCard = new LinearLayout(this);
@@ -7188,7 +7242,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 updatePlayerDialogContent();
             }
         }));
-        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v3.9)", cText, new View.OnClickListener() {
+        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v4.0)", cText, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 dlg.dismiss();
                 showAboutChangelogDialog();
@@ -7374,7 +7428,12 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     }
 
     private void showAboutChangelogDialog() {
-        String log = "v3.9 — Rediseño visual dinámico, accesos rápidos y Video con LibVLC real\n"
+        String log = "v4.0 — EQ Paramétrico / AutoEq, Múltiples Colas (Musicolet) y Cadena de Audio\n"
+                + "• EQ Paramétrico real con filtros biquad RBJ (PK, LSC, HSC: frecuencia, ganancia y Q) + 6 presets audiófilos listos.\n"
+                + "• Importador de perfiles AutoEq / Equalizer APO (.txt desde Files o pegando el texto) con compensación automática de preamplificador.\n"
+                + "• Múltiples colas simultáneas (📚 Colas): hasta 8 colas independientes (Principal, Gym, Viaje…) guardando canción y milisegundo exacto al cambiar.\n"
+                + "• Cadena de audio en vivo en Ecualizador: Fuente → Motor → EQ → ReplayGain → Salida.\n\n"
+                + "v3.9 — Rediseño visual dinámico, accesos rápidos y Video con LibVLC real\n"
                 + "• Reproductor grande con degradado dinámico que toma el color de cada carátula (estilo Spotify/Symfonium) y tiñe el botón Play y la barra.\n"
                 + "• Accesos rápidos a la vista en Explorar: 🎧 Modo DJ, 🧠 Inteligentes, 📊 Stats, ♻ Copia y 📝 Letras + insignia v3.9 arriba.\n"
                 + "• Video híbrido con LibVLC 3.6.5 real (HW/SW): reproduce MKV con AC3/DTS, AVI, M2TS y pistas/subtítulos incrustados con botón HW/VLC y fallback automático.\n"
@@ -7676,6 +7735,12 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         LinearLayout menu = new LinearLayout(this);
         menu.setOrientation(LinearLayout.VERTICAL);
 
+        menu.addView(makeMenuRow("📚  Múltiples colas simultáneas (Musicolet)", cPrimary, new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); showMultiQueueDialog(); }
+        }));
+        menu.addView(makeMenuRow("🎛  EQ Paramétrico / Importar AutoEq", cGreen, new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); showParametricEqDialog(); }
+        }));
         menu.addView(makeMenuRow("🎧  Modo DJ / Cabina de pedidos (En vivo)", cGreen, new View.OnClickListener() {
             @Override public void onClick(View v) { dlg.dismiss(); openDjModeDialog(); }
         }));
@@ -9249,6 +9314,598 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             carMarkBtn.setBackground(roundRect(mk ? Color.parseColor("#1D3D2B") : Color.parseColor("#1E242C"),
                     26, mk ? Color.parseColor("#81C995") : Color.parseColor("#303842"), Math.max(1, dp(1))));
         }
+    }
+
+    // ---- v4.0: Cadena de audio en vivo, EQ Paramétrico / AutoEq y Múltiples Colas (Musicolet) ----
+    private String buildLiveAudioChainText() {
+        if (musicService == null || musicService.getCurrentSong() == null) {
+            return "Cadena: Reproduce una canción para ver el flujo en vivo (Fuente → Motor → EQ → Salida).";
+        }
+        Song cur = musicService.getCurrentSong();
+        String fmt = !cur.extension.isEmpty() ? cur.extension.toUpperCase(Locale.ROOT) : "AUDIO";
+        String eng = musicService.isUsingVlcEngine()
+                ? (Build.VERSION.SDK_INT >= 28 ? "LibVLC/AAudio" : "LibVLC/OpenSL")
+                : "Nativo";
+        String eqLbl;
+        if (!prefs.isEqEnabled()) {
+            eqLbl = "EQ OFF";
+        } else {
+            String named = prefs.getNamedEqPreset();
+            eqLbl = (named != null && !named.isEmpty()) ? named : (prefs.isEq10BandMode() ? "10 Bandas" : "5 Bandas");
+        }
+        String rgLbl = prefs.getReplayGainMode() == Prefs.RG_OFF
+                ? "RG OFF"
+                : String.format(Locale.US, "RG %+.1fdB", musicService.getActiveReplayGainDb());
+        String outLbl = musicService.getCurrentOutputLabel();
+        return fmt + " → " + eng + " → " + eqLbl + " → " + rgLbl + " → " + outLbl;
+    }
+
+    private void launchImportAutoEqPicker() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        try {
+            startActivityForResult(intent, REQ_IMPORT_AUTOEQ);
+        } catch (Exception e) {
+            Toast.makeText(this, "No se pudo abrir el selector de archivos", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void importAutoEqFromUri(Uri uri) {
+        try (InputStream is = getContentResolver().openInputStream(uri)) {
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = is.read(buf)) > 0) {
+                bos.write(buf, 0, n);
+                if (bos.size() > 256 * 1024) break;
+            }
+            String txt = new String(bos.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+            String label = uri.getLastPathSegment();
+            if (label != null) {
+                int sl = label.lastIndexOf('/');
+                if (sl >= 0) label = label.substring(sl + 1);
+                label = label.replaceAll("(?i)\\.txt$", "");
+            } else {
+                label = "AutoEq";
+            }
+            ParametricEqHelper.Profile p = ParametricEqHelper.parseAutoEqText(txt, label);
+            if (p == null) {
+                Toast.makeText(this, "No se encontraron filtros válidos (formato AutoEq / Equalizer APO .txt)", Toast.LENGTH_LONG).show();
+                return;
+            }
+            applyParametricProfile(p);
+            showParametricEqDialog();
+        } catch (Exception e) {
+            Toast.makeText(this, "No se pudo leer el perfil AutoEq", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void applyParametricProfile(ParametricEqHelper.Profile p) {
+        if (p == null) return;
+        ParametricEqHelper.saveActive(this, p);
+        short[] curve10 = ParametricEqHelper.to10BandCurveMb(p);
+        prefs.setEqEnabled(true);
+        prefs.setEq10BandMode(true);
+        if (musicService != null) {
+            musicService.setEqPreampDb(p.preampDb);
+            musicService.applyEq10BandPreset(p.name, curve10);
+        } else {
+            prefs.setEqPreampDb(p.preampDb);
+            prefs.setNamedEqPreset(p.name);
+            prefs.saveEq10Bands(curve10);
+        }
+        Toast.makeText(this,
+                "Aplicado: " + p.name + " (" + p.bands.size() + " filtros, Preamp "
+                        + String.format(Locale.US, "%+.1f", p.preampDb) + " dB) ✓",
+                Toast.LENGTH_LONG).show();
+        if (activeTab == TAB_EQ) renderEqualizerTab();
+    }
+
+    private void showParametricEqDialog() {
+        ParametricEqHelper.Profile loaded = ParametricEqHelper.loadActive(this);
+        if (loaded == null) loaded = ParametricEqHelper.getBuiltInPresets().get(0);
+        final ParametricEqHelper.Profile profile = loaded;
+
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(18), dp(18), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView t = new TextView(this);
+        t.setText("🎛 EQ Paramétrico y AutoEq");
+        t.setTextSize(18);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(cText);
+        box.addView(t);
+
+        final TextView sub = new TextView(this);
+        sub.setText("Perfil: " + profile.name + "  ·  Preamp: "
+                + String.format(Locale.US, "%+.1f dB", profile.preampDb)
+                + "\n" + buildLiveAudioChainText());
+        sub.setTextSize(11);
+        sub.setTextColor(cGreen);
+        sub.setPadding(0, dp(3), 0, dp(8));
+        box.addView(sub);
+
+        // Presets curados de 1 toque
+        HorizontalScrollView pScroll = new HorizontalScrollView(this);
+        pScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout pRow = new LinearLayout(this);
+        pRow.setOrientation(LinearLayout.HORIZONTAL);
+        pRow.setPadding(0, 0, 0, dp(8));
+        for (final ParametricEqHelper.Profile preset : ParametricEqHelper.getBuiltInPresets()) {
+            TextView ch = makeQuickActionPill(preset.name,
+                    preset.name.equals(profile.name) ? cPrimary : cSurfaceAlt,
+                    preset.name.equals(profile.name) ? Color.WHITE : cText);
+            ch.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    applyParametricProfile(preset);
+                    dlg.dismiss();
+                    showParametricEqDialog();
+                }
+            });
+            pRow.addView(ch, makeQuickLp(dp(6)));
+        }
+        pScroll.addView(pRow);
+        box.addView(pScroll);
+
+        // Acciones AutoEq
+        LinearLayout impRow = new LinearLayout(this);
+        impRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams irLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        irLp.bottomMargin = dp(8);
+        TextView impBtn = makeSmallPill("📂 Importar .txt AutoEq", cPrimarySoft, cPrimary);
+        impBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); launchImportAutoEqPicker(); }
+        });
+        impRow.addView(impBtn, makePillLp(1.2f, dp(6)));
+
+        TextView pasteBtn = makeSmallPill("✍ Pegar AutoEq", cGreenSoft, cGreen);
+        pasteBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); showPasteAutoEqDialog(); }
+        });
+        impRow.addView(pasteBtn, makePillLp(1f, 0));
+        box.addView(impRow, irLp);
+
+        // Lista editable de filtros paramétricos
+        ScrollView sv = new ScrollView(this);
+        final LinearLayout bandsCol = new LinearLayout(this);
+        bandsCol.setOrientation(LinearLayout.VERTICAL);
+        sv.addView(bandsCol);
+        int maxH = Math.min((int) (getResources().getDisplayMetrics().heightPixels * 0.36f), dp(260));
+        box.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxH));
+
+        final Runnable[] renderBands = new Runnable[1];
+        renderBands[0] = new Runnable() {
+            @Override public void run() {
+                bandsCol.removeAllViews();
+                for (int i = 0; i < profile.bands.size(); i++) {
+                    final int idx = i;
+                    final ParametricEqHelper.Band b = profile.bands.get(i);
+                    TextView row = new TextView(MainActivity.this);
+                    String txt = (b.enabled ? "● " : "○ ") + b.type + "  "
+                            + Math.round(b.freqHz) + " Hz  |  "
+                            + String.format(Locale.US, "%+.1f dB", b.gainDb)
+                            + "  |  Q " + String.format(Locale.US, "%.2f", b.q);
+                    row.setText(txt);
+                    row.setTextSize(13);
+                    row.setTextColor(b.enabled ? cText : cTextMuted);
+                    row.setPadding(dp(10), dp(8), dp(10), dp(8));
+                    row.setBackground(roundRect(cBg, 10, cBorder, Math.max(1, dp(0.6f))));
+                    LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    rlp.bottomMargin = dp(5);
+                    row.setOnClickListener(new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            showEditParametricBandDialog(profile, idx, renderBands[0]);
+                        }
+                    });
+                    bandsCol.addView(row, rlp);
+                }
+            }
+        };
+        renderBands[0].run();
+
+        LinearLayout bot = new LinearLayout(this);
+        bot.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bLp.topMargin = dp(10);
+
+        TextView addBand = makeSmallPill("+ Filtro", cSurfaceAlt, cText);
+        addBand.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                profile.bands.add(new ParametricEqHelper.Band(ParametricEqHelper.TYPE_PK, 1000f, 0f, 1.0f, true));
+                renderBands[0].run();
+                showEditParametricBandDialog(profile, profile.bands.size() - 1, renderBands[0]);
+            }
+        });
+        bot.addView(addBand, makePillLp(0.85f, dp(6)));
+
+        TextView applyBtn = makeSmallPill("✓ Aplicar al sonido", cPrimary, Color.WHITE);
+        applyBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                profile.preampDb = ParametricEqHelper.computeSafePreampDb(profile);
+                applyParametricProfile(profile);
+                dlg.dismiss();
+            }
+        });
+        bot.addView(applyBtn, makePillLp(1.4f, 0));
+        box.addView(bot, bLp);
+
+        TextView close = new TextView(this);
+        close.setText("Cerrar");
+        close.setGravity(Gravity.CENTER);
+        close.setTextSize(13);
+        close.setTextColor(cTextMuted);
+        close.setPadding(dp(8), dp(8), dp(8), dp(2));
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); }
+        });
+        box.addView(close);
+        showRoundedDialog(dlg, box);
+    }
+
+    private void showEditParametricBandDialog(final ParametricEqHelper.Profile profile, final int idx, final Runnable onDone) {
+        final ParametricEqHelper.Band b = profile.bands.get(idx);
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(16), dp(18), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView t = new TextView(this);
+        t.setText("Editar filtro #" + (idx + 1));
+        t.setTextSize(16);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(cText);
+        box.addView(t);
+
+        final String[] selType = new String[]{b.type};
+        LinearLayout tRow = new LinearLayout(this);
+        tRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        trLp.topMargin = dp(8);
+        final String[] types = {ParametricEqHelper.TYPE_PK, ParametricEqHelper.TYPE_LSC, ParametricEqHelper.TYPE_HSC};
+        final TextView[] tBtns = new TextView[3];
+        for (int i = 0; i < 3; i++) {
+            final String tp = types[i];
+            tBtns[i] = makeSmallPill(tp, tp.equals(selType[0]) ? cPrimary : cSurfaceAlt,
+                    tp.equals(selType[0]) ? Color.WHITE : cText);
+            tBtns[i].setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    selType[0] = tp;
+                    for (int j = 0; j < 3; j++) {
+                        boolean s = types[j].equals(tp);
+                        tBtns[j].setBackground(roundRect(s ? cPrimary : cSurfaceAlt, 12, 0, 0));
+                        tBtns[j].setTextColor(s ? Color.WHITE : cText);
+                    }
+                }
+            });
+            tRow.addView(tBtns[i], makePillLp(1f, i < 2 ? dp(6) : 0));
+        }
+        box.addView(tRow, trLp);
+
+        final EditText fEt = new EditText(this);
+        fEt.setHint("Frecuencia Hz (20–20000)");
+        fEt.setText(String.valueOf(Math.round(b.freqHz)));
+        fEt.setTextColor(cText);
+        fEt.setHintTextColor(cTextMuted);
+        fEt.setSingleLine(true);
+        fEt.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        box.addView(fEt);
+
+        final EditText gEt = new EditText(this);
+        gEt.setHint("Ganancia dB (-15 a +15)");
+        gEt.setText(String.format(Locale.US, "%.1f", b.gainDb));
+        gEt.setTextColor(cText);
+        gEt.setHintTextColor(cTextMuted);
+        gEt.setSingleLine(true);
+        gEt.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL | android.text.InputType.TYPE_NUMBER_FLAG_SIGNED);
+        box.addView(gEt);
+
+        final EditText qEt = new EditText(this);
+        qEt.setHint("Q (0.2 a 12.0)");
+        qEt.setText(String.format(Locale.US, "%.2f", b.q));
+        qEt.setTextColor(cText);
+        qEt.setHintTextColor(cTextMuted);
+        qEt.setSingleLine(true);
+        qEt.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        box.addView(qEt);
+
+        LinearLayout bot = new LinearLayout(this);
+        bot.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bLp.topMargin = dp(10);
+
+        TextView delBtn = makeSmallPill("🗑 Quitar", cSurfaceAlt, Color.parseColor("#D93025"));
+        delBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                profile.bands.remove(idx);
+                dlg.dismiss();
+                if (onDone != null) onDone.run();
+            }
+        });
+        bot.addView(delBtn, makePillLp(0.9f, dp(6)));
+
+        TextView okBtn = makeSmallPill("Guardar", cPrimary, Color.WHITE);
+        okBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                try {
+                    float f = Float.parseFloat(fEt.getText().toString().replace(',', '.'));
+                    float g = Float.parseFloat(gEt.getText().toString().replace(',', '.'));
+                    float q = Float.parseFloat(qEt.getText().toString().replace(',', '.'));
+                    profile.bands.set(idx, new ParametricEqHelper.Band(selType[0], f, g, q, true));
+                } catch (Throwable ignored) {}
+                dlg.dismiss();
+                if (onDone != null) onDone.run();
+            }
+        });
+        bot.addView(okBtn, makePillLp(1.3f, 0));
+        box.addView(bot, bLp);
+        showRoundedDialog(dlg, box);
+    }
+
+    private void showPasteAutoEqDialog() {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(18), dp(18), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView t = new TextView(this);
+        t.setText("✍ Pegar perfil AutoEq / Equalizer APO");
+        t.setTextSize(16);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(cText);
+        box.addView(t);
+
+        final EditText nameEt = new EditText(this);
+        nameEt.setHint("Nombre (ej. Mis Audífonos JBL)");
+        nameEt.setTextColor(cText);
+        nameEt.setHintTextColor(cTextMuted);
+        nameEt.setSingleLine(true);
+        box.addView(nameEt);
+
+        final EditText et = new EditText(this);
+        et.setHint("Preamp: -4.2 dB\nFilter 1: ON PK Fc 105 Hz Gain 3.1 dB Q 0.70\n...");
+        et.setTextSize(12);
+        et.setTextColor(cText);
+        et.setHintTextColor(cTextMuted);
+        et.setGravity(Gravity.TOP | Gravity.START);
+        et.setMinLines(6);
+        et.setPadding(dp(10), dp(8), dp(10), dp(8));
+        et.setBackground(roundRect(cBg, 10, cBorder, Math.max(1, dp(0.6f))));
+        box.addView(et, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(190)));
+
+        LinearLayout bot = new LinearLayout(this);
+        bot.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bLp.topMargin = dp(10);
+        TextView cancel = makeSmallPill("Cancelar", cSurfaceAlt, cTextMuted);
+        cancel.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); }
+        });
+        bot.addView(cancel, makePillLp(1f, dp(6)));
+
+        TextView apply = makeSmallPill("Importar y aplicar", cPrimary, Color.WHITE);
+        apply.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                String n = nameEt.getText() != null ? nameEt.getText().toString().trim() : "";
+                if (n.isEmpty()) n = "AutoEq";
+                ParametricEqHelper.Profile p = ParametricEqHelper.parseAutoEqText(
+                        et.getText() != null ? et.getText().toString() : "", n);
+                if (p == null) {
+                    Toast.makeText(MainActivity.this, "Formato inválido: usa líneas «Filter N: ON PK Fc ... Hz Gain ... dB Q ...»", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                dlg.dismiss();
+                applyParametricProfile(p);
+                showParametricEqDialog();
+            }
+        });
+        bot.addView(apply, makePillLp(1.4f, 0));
+        box.addView(bot, bLp);
+        showRoundedDialog(dlg, box);
+    }
+
+    private void showMultiQueueDialog() {
+        // Primero guarda la posición exacta de la cola actual
+        if (musicService != null) {
+            MultiQueueManager.snapshotCurrent(this, musicService.getQueue(),
+                    musicService.getCurrentIndex(), musicService.getCurrentPosition());
+        }
+        final List<MultiQueueManager.SavedQueue> queues = MultiQueueManager.loadAll(this);
+        final long activeId = MultiQueueManager.getActiveId(this);
+
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(18), dp(18), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView t = new TextView(this);
+        t.setText("📚 Múltiples colas simultáneas");
+        t.setTextSize(18);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(cText);
+        box.addView(t);
+
+        TextView sub = new TextView(this);
+        sub.setText("Cambia entre colas independientes (Principal, Gym, Viaje…) sin perder el segundo exacto en ninguna.");
+        sub.setTextSize(12);
+        sub.setTextColor(cTextMuted);
+        sub.setPadding(0, dp(3), 0, dp(10));
+        box.addView(sub);
+
+        ScrollView sv = new ScrollView(this);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        for (final MultiQueueManager.SavedQueue q : queues) {
+            boolean isActive = (q.id == activeId);
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.HORIZONTAL);
+            card.setGravity(Gravity.CENTER_VERTICAL);
+            card.setPadding(dp(12), dp(10), dp(10), dp(10));
+            card.setBackground(roundRect(isActive ? cPrimarySoft : cBg, 12,
+                    isActive ? cPrimary : cBorder, Math.max(1, dp(isActive ? 1.1f : 0.7f))));
+            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            cLp.bottomMargin = dp(7);
+
+            LinearLayout info = new LinearLayout(this);
+            info.setOrientation(LinearLayout.VERTICAL);
+            TextView qn = new TextView(this);
+            qn.setText((isActive ? "● " : "○ ") + q.name);
+            qn.setTextSize(14);
+            qn.setTypeface(null, Typeface.BOLD);
+            qn.setTextColor(isActive ? cPrimary : cText);
+            info.addView(qn);
+
+            String detail = q.songIds.size() + (q.songIds.size() == 1 ? " canción" : " canciones");
+            if (!q.songIds.isEmpty()) {
+                detail += " · Pista #" + (q.currentIndex + 1) + " · " + formatMs(q.posMs);
+            }
+            TextView qd = new TextView(this);
+            qd.setText(detail);
+            qd.setTextSize(11);
+            qd.setTextColor(cTextMuted);
+            info.addView(qd);
+
+            info.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (q.id == activeId) {
+                        dlg.dismiss();
+                        return;
+                    }
+                    if (musicService != null) {
+                        MultiQueueManager.snapshotCurrent(MainActivity.this,
+                                musicService.getQueue(), musicService.getCurrentIndex(), musicService.getCurrentPosition());
+                    }
+                    MultiQueueManager.setActiveId(MainActivity.this, q.id);
+                    List<Song> restored = new ArrayList<>();
+                    for (Long sid : q.songIds) {
+                        Song s = songById.get(sid);
+                        if (s != null) restored.add(s);
+                    }
+                    if (musicService != null && !restored.isEmpty()) {
+                        int safeIdx = Math.max(0, Math.min(restored.size() - 1, q.currentIndex));
+                        musicService.playQueueAt(restored, safeIdx, q.posMs, true);
+                        updateMiniPlayer();
+                    }
+                    dlg.dismiss();
+                    Toast.makeText(MainActivity.this,
+                            "Cola activa: «" + q.name + "»" + (restored.isEmpty() ? " (vacía)" : " ✓"),
+                            Toast.LENGTH_SHORT).show();
+                }
+            });
+            card.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            if (queues.size() > 1) {
+                TextView del = new TextView(this);
+                del.setText("🗑");
+                del.setTextSize(15);
+                del.setPadding(dp(8), dp(4), dp(4), dp(4));
+                del.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        MultiQueueManager.deleteQueue(MainActivity.this, q.id);
+                        dlg.dismiss();
+                        showMultiQueueDialog();
+                    }
+                });
+                card.addView(del);
+            }
+            col.addView(card, cLp);
+        }
+        sv.addView(col);
+        int maxH = Math.min((int) (getResources().getDisplayMetrics().heightPixels * 0.45f), dp(320));
+        box.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxH));
+
+        LinearLayout bot = new LinearLayout(this);
+        bot.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bLp.topMargin = dp(10);
+
+        TextView newBtn = makeSmallPill("+ Nueva cola (" + queues.size() + "/" + MultiQueueManager.MAX_QUEUES + ")", cPrimary, Color.WHITE);
+        newBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (queues.size() >= MultiQueueManager.MAX_QUEUES) {
+                    Toast.makeText(MainActivity.this, "Máximo " + MultiQueueManager.MAX_QUEUES + " colas guardadas", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                final Dialog nd = new Dialog(MainActivity.this);
+                nd.requestWindowFeature(Window.FEATURE_NO_TITLE);
+                LinearLayout nb = new LinearLayout(MainActivity.this);
+                nb.setOrientation(LinearLayout.VERTICAL);
+                nb.setPadding(dp(18), dp(16), dp(18), dp(14));
+                nb.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+                TextView nt = new TextView(MainActivity.this);
+                nt.setText("Nueva cola independiente");
+                nt.setTextSize(16);
+                nt.setTypeface(null, Typeface.BOLD);
+                nt.setTextColor(cText);
+                nb.addView(nt);
+                final EditText net = new EditText(MainActivity.this);
+                net.setHint("Ej. Gym, Viaje, Trabajo…");
+                net.setTextColor(cText);
+                net.setHintTextColor(cTextMuted);
+                net.setSingleLine(true);
+                nb.addView(net);
+                TextView saveMarked = makeSmallPill("Crear con canciones marcadas (" + markedIds.size() + ")", cPrimary, Color.WHITE);
+                LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                slp.topMargin = dp(10);
+                saveMarked.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        String n = net.getText() != null ? net.getText().toString().trim() : "";
+                        if (n.isEmpty()) n = "Cola " + (queues.size() + 1);
+                        MultiQueueManager.createQueue(MainActivity.this, n, getMarkedSongs());
+                        nd.dismiss();
+                        dlg.dismiss();
+                        showMultiQueueDialog();
+                    }
+                });
+                nb.addView(saveMarked, slp);
+                TextView saveAll = makeSmallPill("Crear copiando la cola actual", cGreenSoft, cGreen);
+                LinearLayout.LayoutParams slp2 = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                slp2.topMargin = dp(6);
+                saveAll.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        String n = net.getText() != null ? net.getText().toString().trim() : "";
+                        if (n.isEmpty()) n = "Cola " + (queues.size() + 1);
+                        List<Song> seed = musicService != null ? musicService.getQueue() : new ArrayList<Song>();
+                        MultiQueueManager.createQueue(MainActivity.this, n, seed);
+                        nd.dismiss();
+                        dlg.dismiss();
+                        showMultiQueueDialog();
+                    }
+                });
+                nb.addView(saveAll, slp2);
+                showRoundedDialog(nd, nb);
+            }
+        });
+        bot.addView(newBtn, makePillLp(1.4f, dp(6)));
+
+        TextView close = makeSmallPill("Cerrar", cSurfaceAlt, cTextMuted);
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); }
+        });
+        bot.addView(close, makePillLp(0.8f, 0));
+        box.addView(bot, bLp);
+
+        showRoundedDialog(dlg, box);
     }
 
     // ---- v3.6 (Bloque 6): Modo DJ / Cabina de Pedidos y Karaoke ----
