@@ -1,0 +1,215 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Only The Best Music — Automated Release Validator
+# Checks: git hygiene/secrets, manifest vs APK versions, ABIs, SHA-256 signing cert,
+# JVM unit tests (ParametricEqHelper, TitleTranslator, LyricsParser), and optional HTTP 200 URL checks.
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+cd "$REPO_ROOT"
+
+EXPECTED_CERT="89133bd01b314b58086b6ae5396a2b79f530399ad473bfd4fbaf6f0e359fa23e"
+BUILD_TOOLS="${ANDROID_BUILD_TOOLS:-/opt/android-sdk/build-tools/35.0.0}"
+CHECK_VER=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --check-urls)
+      CHECK_VER="${2:-}"
+      if [[ -z "$CHECK_VER" ]]; then
+        echo "ERROR: --check-urls requires a version (e.g., 4.0)" >&2
+        exit 2
+      fi
+      shift 2
+      ;;
+    -h|--help)
+      echo "Usage: bash validate_release.sh [--check-urls <version>]"
+      exit 0
+      ;;
+    *)
+      echo "ERROR: Unknown argument: $1" >&2
+      exit 2
+      ;;
+  esac
+done
+
+PASS_COUNT=0
+FAIL_COUNT=0
+
+ok()   { PASS_COUNT=$((PASS_COUNT + 1)); echo "PASS: $*"; }
+fail() { FAIL_COUNT=$((FAIL_COUNT + 1)); echo "FAIL: $*" >&2; }
+
+echo "=== 1) Git hygiene & secret check ==="
+FORBIDDEN_TRACKED="$(git ls-files | grep -E '(\.jks$|\.keystore$|^build/|^libs_cache/)' || true)"
+if [[ -z "$FORBIDDEN_TRACKED" ]]; then
+  ok "No keystore, build/, or libs_cache/ files tracked in git"
+else
+  fail "Forbidden files tracked in git: $FORBIDDEN_TRACKED"
+fi
+
+SECRET_LEAKS="$(git grep -nE 'KEYSTORE_PASS\s*=\s*["'\''A-Za-z0-9]{4,}' -- ':!.agents/' || true)"
+if [[ -z "$SECRET_LEAKS" ]]; then
+  ok "No hardcoded KEYSTORE_PASS found in tracked files"
+else
+  fail "Possible hardcoded KEYSTORE_PASS found: $SECRET_LEAKS"
+fi
+
+echo "=== 2) Manifest version check ==="
+M_VCODE="$(sed -n 's/.*android:versionCode="\([^"]*\)".*/\1/p' AndroidManifest.xml | head -n1)"
+M_VNAME="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' AndroidManifest.xml | head -n1)"
+if [[ -n "$M_VCODE" && -n "$M_VNAME" ]]; then
+  ok "AndroidManifest.xml declares versionCode=$M_VCODE versionName=$M_VNAME"
+else
+  fail "Could not read versionCode/versionName from AndroidManifest.xml"
+fi
+
+echo "=== 3) APK badging, ABI & signature check ==="
+check_apk() {
+  local apk="$1"
+  local expected_abi="$2"
+  if [[ ! -f "$apk" ]]; then
+    fail "Missing APK: $apk"
+    return
+  fi
+  if [[ ! -x "$BUILD_TOOLS/aapt2" || ! -x "$BUILD_TOOLS/apksigner" ]]; then
+    fail "Android build-tools not found at $BUILD_TOOLS"
+    return
+  fi
+  local badging vcode vname abi cert
+  badging="$("$BUILD_TOOLS/aapt2" dump badging "$apk")"
+  vcode="$(echo "$badging" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p" | head -n1)"
+  vname="$(echo "$badging" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -n1)"
+  abi="$(echo "$badging" | grep '^native-code:' | head -n1 || true)"
+
+  if [[ "$vcode" == "$M_VCODE" && "$vname" == "$M_VNAME" ]]; then
+    ok "$apk matches version ($vcode / $vname)"
+  else
+    fail "$apk version mismatch: got ($vcode / $vname), expected ($M_VCODE / $M_VNAME)"
+  fi
+
+  if [[ "$abi" == *"'$expected_abi'"* ]]; then
+    ok "$apk contains ABI $expected_abi ($abi)"
+  else
+    fail "$apk missing ABI $expected_abi (got: $abi)"
+  fi
+
+  cert="$("$BUILD_TOOLS/apksigner" verify --print-certs "$apk" 2>/dev/null | sed -n 's/.*SHA-256 digest: \([0-9a-fA-F]*\).*/\1/p' | head -n1 || true)"
+  if [[ "$cert" == "$EXPECTED_CERT" ]]; then
+    ok "$apk signature SHA-256 matches expected key"
+  else
+    fail "$apk signature mismatch: got $cert"
+  fi
+}
+
+check_apk "OnlyTheBestMusic-arm64.apk" "arm64-v8a"
+check_apk "OnlyTheBestMusic-armv7.apk" "armeabi-v7a"
+if [[ -f "OnlyTheBestMusic.apk" ]]; then
+  check_apk "OnlyTheBestMusic.apk" "arm64-v8a"
+fi
+
+echo "=== 4) JVM unit tests (PEQ, TitleTranslator, LyricsParser) ==="
+ANDROID_JAR="$(ls /opt/android-sdk/platforms/android-*/android.jar 2>/dev/null | sort -V | tail -n1 || true)"
+if [[ -z "$ANDROID_JAR" ]]; then
+  fail "android.jar not found under /opt/android-sdk/platforms/"
+else
+  TMP_DIR="$(mktemp -d /tmp/otbm_val_XXXXXX)"
+  trap 'rm -rf "$TMP_DIR"' EXIT
+  cat <<'EOF' > "$TMP_DIR/OtbmValidatorTest.java"
+import com.otbm.music.LyricsParser;
+import com.otbm.music.ParametricEqHelper;
+import com.otbm.music.TitleTranslator;
+import java.util.List;
+
+public class OtbmValidatorTest {
+    static int pass = 0, fail = 0;
+    static void check(String name, boolean cond, String detail) {
+        if (cond) { pass++; System.out.println("PASS: [unit] " + name); }
+        else { fail++; System.out.println("FAIL: [unit] " + name + " (" + detail + ")"); }
+    }
+
+    public static void main(String[] args) {
+        // --- ParametricEqHelper ---
+        String apo =
+            "# AutoEq sample\n" +
+            "Preamp: -4.2 dB\n" +
+            "Filter 1: ON LSC Fc 105 Hz Gain 4,5 dB Q 0,71\n" +
+            "Filter 2: ON PK Fc 1000 Hz Gain -3.0 dB Q 1.5\n" +
+            "Filter 3: ON HSC Fc 10000 Hz Gain 2.5 dB Q 0.70\n" +
+            "Filter 4: OFF PK Fc 500 Hz Gain 10.0 dB Q 2.0\n" +
+            "Filter 5: ON LS Fc 60 Hz Gain 1.5 dB\n";
+        ParametricEqHelper.Profile p = ParametricEqHelper.parseAutoEqText(apo, "HP");
+        check("PEQ parseAutoEqText", p != null && p.bands.size() == 5 && Math.abs(p.preampDb + 4.2f) < 0.01f, "parse failed");
+        check("PEQ comma decimal & OFF filter", p != null && Math.abs(p.bands.get(0).gainDb - 4.5f) < 0.01f && !p.bands.get(3).enabled, "band flags");
+        short[] curve = ParametricEqHelper.to10BandCurveMb(p);
+        check("PEQ 10-band curve shape", curve[0] > 300 && curve[5] < -200 && Math.abs(curve[4]) < 150 && curve[9] > 150, "curve mismatch");
+        ParametricEqHelper.Profile pAuto = ParametricEqHelper.parseAutoEqText("Filter 1: ON PK Fc 1000 Hz Gain +6.0 dB Q 1.0\n", "Boost");
+        check("PEQ auto safe preamp", pAuto != null && pAuto.preampDb <= -5.5f && pAuto.preampDb >= -6.5f, "preamp");
+        List<ParametricEqHelper.Profile> presets = ParametricEqHelper.getBuiltInPresets();
+        boolean allBounds = presets.size() == 6;
+        for (ParametricEqHelper.Profile pr : presets) {
+            for (short v : ParametricEqHelper.to10BandCurveMb(pr)) if (v < -1200 || v > 1200) allBounds = false;
+        }
+        check("PEQ 6 presets within -12..+12 dB", allBounds, "bounds");
+
+        // --- TitleTranslator ---
+        check("TitleTranslator EN positive (simple)", TitleTranslator.isStrictlyEnglishTitle("Blinding Lights", "The Weeknd"), "false negative");
+        check("TitleTranslator EN positive (phrase)", TitleTranslator.isStrictlyEnglishTitle("Waiting For The End (Official Video)", "Linkin Park"), "false negative");
+        check("TitleTranslator ES negative (accents)", !TitleTranslator.isStrictlyEnglishTitle("Canción del Amor", "Artista"), "false positive");
+        check("TitleTranslator ES negative (words)", !TitleTranslator.isStrictlyEnglishTitle("Te quiero mucho para siempre", "Artista"), "false positive");
+        check("TitleTranslator mixed Spanglish negative", !TitleTranslator.isStrictlyEnglishTitle("Baby te quiero esta noche", "Artista"), "false positive");
+        check("TitleTranslator numeric negative", !TitleTranslator.isStrictlyEnglishTitle("12345 - 2026", "DJ"), "false positive");
+
+        // --- LyricsParser ---
+        String lrc = "[00:05.00]<00:05.00>Hello <00:05.50>world\n[00:10.25]Second line\n";
+        LyricsParser.Result lr = LyricsParser.parseLrcText(lrc, "test");
+        check("LyricsParser synced + word timings", lr != null && lr.synced && lr.hasWordTimings && lr.lines.size() == 2, "lrc parse");
+        check("LyricsParser active line index", LyricsParser.findActiveLineIndex(lr.lines, 11000L) == 1 && LyricsParser.findActiveLineIndex(lr.lines, 6000L) == 0, "active index");
+        String baked = LyricsParser.toLrcText(lr, 1000L);
+        check("LyricsParser offset bake (+1000ms advances earlier)", baked.contains("[00:04.00]") && baked.contains("<00:04.50>") && baked.contains("[00:09.25]"), "bake=" + baked);
+
+        if (fail > 0) {
+            System.out.println("UNIT SUMMARY: " + pass + " passed, " + fail + " failed");
+            System.exit(1);
+        }
+        System.out.println("UNIT SUMMARY: " + pass + " passed, 0 failed");
+    }
+}
+EOF
+  if javac -sourcepath src -cp "$ANDROID_JAR" -d "$TMP_DIR" \
+      src/com/otbm/music/ParametricEqHelper.java \
+      src/com/otbm/music/TitleTranslator.java \
+      src/com/otbm/music/LyricsParser.java \
+      "$TMP_DIR/OtbmValidatorTest.java" >/dev/null 2>"$TMP_DIR/javac.err"; then
+    if java -cp "$TMP_DIR:$ANDROID_JAR" OtbmValidatorTest; then
+      ok "All JVM unit tests passed"
+    else
+      fail "JVM unit tests failed"
+    fi
+  else
+    fail "Failed to compile JVM unit tests: $(cat "$TMP_DIR/javac.err")"
+  fi
+fi
+
+if [[ -n "$CHECK_VER" ]]; then
+  echo "=== 5) Live GitHub URL check (v$CHECK_VER) ==="
+  for pair in "arm64:OnlyTheBestMusic-arm64.apk" "armv7:OnlyTheBestMusic-armv7.apk"; do
+    arch="${pair%%:*}"
+    local_apk="${pair##*:}"
+    url="https://github.com/luisgamez7/only-the-best-music/raw/main/descargas/OnlyTheBestMusic-v${CHECK_VER}-${arch}.apk"
+    headers="$(curl -sI -L "$url" || true)"
+    status="$(echo "$headers" | grep -iE '^HTTP/' | tail -n1 | awk '{print $2}' || true)"
+    remote_len="$(echo "$headers" | grep -iE '^content-length:' | tail -n1 | tr -d '\r' | awk '{print $2}' || true)"
+    local_len="$(stat -c%s "$local_apk" 2>/dev/null || echo "")"
+    if [[ "$status" == "200" && -n "$remote_len" && "$remote_len" == "$local_len" ]]; then
+      ok "URL v${CHECK_VER}-${arch} returned HTTP 200 and matches local size ($remote_len bytes)"
+    elif [[ "$status" == "200" ]]; then
+      fail "URL v${CHECK_VER}-${arch} returned HTTP 200 but size mismatch (remote=${remote_len:-?}, local=${local_len:-?})"
+    else
+      fail "URL v${CHECK_VER}-${arch} did not return HTTP 200 (status=${status:-error})"
+    fi
+  done
+fi
+
+echo "=== SUMMARY ==="
+echo "Checks passed: $PASS_COUNT, failed: $FAIL_COUNT"
+[[ "$FAIL_COUNT" -eq 0 ]]
