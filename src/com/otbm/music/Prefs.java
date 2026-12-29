@@ -294,6 +294,19 @@ public class Prefs {
         }
     }
 
+    public String getCustomVideoTitle(long videoId) {
+        return sp.getString("custom_video_title_" + videoId, null);
+    }
+
+    public void setCustomVideoTitle(long videoId, String newTitle) {
+        String key = "custom_video_title_" + videoId;
+        if (newTitle == null || newTitle.trim().isEmpty()) {
+            sp.edit().remove(key).apply();
+        } else {
+            sp.edit().putString(key, newTitle.trim()).apply();
+        }
+    }
+
     public java.util.Map<String, String> exportAllCustomTitles() {
         java.util.Map<String, String> out = new java.util.HashMap<>();
         java.util.Map<String, ?> all = titlesSp.getAll();

@@ -2,6 +2,7 @@ package com.otbm.music;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.Dialog;
 import android.app.PendingIntent;
 import android.content.ComponentName;
@@ -43,6 +44,7 @@ import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.Switch;
@@ -84,6 +86,9 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     private static final int REQ_WRITE_TAG_PERM = 312;
     private static final int REQ_EXPORT_LRC = 315;
     private static final int REQ_IMPORT_AUTOEQ = 316;
+    private static final int REQ_DELETE_VIDEOS = 317;
+    private static final int REQ_VAULT_DELETE_ORIG_AUDIO = 318;
+    private static final int REQ_VAULT_DELETE_ORIG_VIDEO = 319;
 
     private static final int TAB_EXPLORE = 0;
     private static final int TAB_MARKED = 1;
@@ -124,6 +129,23 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     private List<Song> pendingDeleteSongs = new ArrayList<>();
     private List<Song> pendingTrashSongs = new ArrayList<>();
     private List<VideoItem> pendingTrashVideos = new ArrayList<>();
+    private List<VideoItem> pendingDeleteVideos = new ArrayList<>();
+    private SafeVaultManager.VaultItem pendingVaultItem;
+    private Song pendingVaultSong;
+    private VideoItem pendingVaultVideo;
+    private boolean vaultUnlockedSession = false;
+
+    // v4.1: Memoria exacta de desplazamiento y cursor al siguiente elemento al renombrar/ver/borrar
+    private long pendingScrollSongId = -1L;
+    private long flashSongId = -1L;
+    private int savedSongFirstPos = -1;
+    private int savedSongTopOffset = 0;
+    private long pendingScrollVideoId = -1L;
+    private long flashVideoId = -1L;
+    private int savedVideoScrollY = 0;
+    private ScrollView activeVideoScrollView;
+    private List<VideoItem> lastRenderedVideos = new ArrayList<>();
+
     private Song pendingTagSong;
     private Mp3TagEditor.Tags pendingTagData;
     private byte[] pendingTagCoverBytes;
@@ -421,7 +443,46 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 Toast.makeText(this, "Video enviado a la papelera ✓ (recuperable 30 días en Files)", Toast.LENGTH_LONG).show();
                 renderExploreTab();
             } else {
+                pendingScrollVideoId = -1L;
                 Toast.makeText(this, "Cancelado", Toast.LENGTH_SHORT).show();
+            }
+        } else if (requestCode == REQ_DELETE_VIDEOS) {
+            List<VideoItem> targets = new ArrayList<>(pendingDeleteVideos);
+            pendingDeleteVideos.clear();
+            if (resultCode == RESULT_OK && !targets.isEmpty()) {
+                Toast.makeText(this, "Video eliminado definitivamente ✓", Toast.LENGTH_LONG).show();
+                renderExploreTab();
+            } else {
+                pendingScrollVideoId = -1L;
+                Toast.makeText(this, "Cancelado: el video no se eliminó", Toast.LENGTH_SHORT).show();
+            }
+        } else if (requestCode == REQ_VAULT_DELETE_ORIG_AUDIO) {
+            SafeVaultManager.VaultItem vi = pendingVaultItem;
+            Song s = pendingVaultSong;
+            pendingVaultItem = null;
+            pendingVaultSong = null;
+            if (resultCode == RESULT_OK && s != null) {
+                List<Song> one = new ArrayList<>();
+                one.add(s);
+                removeSongsFromMemoryAndQueue(one);
+                Toast.makeText(this, "🔒 Guardada en Carpeta Segura y oculta de Files ✓", Toast.LENGTH_LONG).show();
+                loadSongsFromDevice();
+            } else {
+                if (vi != null) SafeVaultManager.rollbackVaultEntry(this, vi);
+                pendingScrollSongId = -1L;
+                Toast.makeText(this, "Cancelado: el archivo sigue en su carpeta original", Toast.LENGTH_SHORT).show();
+            }
+        } else if (requestCode == REQ_VAULT_DELETE_ORIG_VIDEO) {
+            SafeVaultManager.VaultItem vi = pendingVaultItem;
+            pendingVaultItem = null;
+            pendingVaultVideo = null;
+            if (resultCode == RESULT_OK) {
+                Toast.makeText(this, "🔒 Video guardado en Carpeta Segura y oculto de Files ✓", Toast.LENGTH_LONG).show();
+                renderExploreTab();
+            } else {
+                if (vi != null) SafeVaultManager.rollbackVaultEntry(this, vi);
+                pendingScrollVideoId = -1L;
+                Toast.makeText(this, "Cancelado: el video sigue en su carpeta original", Toast.LENGTH_SHORT).show();
             }
         } else if (requestCode == REQ_PICK_TAG_COVER && resultCode == RESULT_OK && data != null && data.getData() != null) {
             handlePickedTagCover(data.getData());
@@ -1148,6 +1209,16 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             return;
         }
 
+        // v4.1: Guardar posición exacta antes de reconstruir la lista (evita saltar al inicio)
+        if (activeListView != null && exploreMode != MODE_VIDEOS && exploreMode != MODE_NETWORK) {
+            savedSongFirstPos = activeListView.getFirstVisiblePosition();
+            View firstChild = activeListView.getChildAt(0);
+            savedSongTopOffset = (firstChild != null) ? firstChild.getTop() : 0;
+        }
+        if (activeVideoScrollView != null && exploreMode == MODE_VIDEOS) {
+            savedVideoScrollY = activeVideoScrollView.getScrollY();
+        }
+
         contentFrame.removeAllViews();
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
@@ -1258,7 +1329,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         titleWrap.addView(appTitle);
 
         TextView verBadge = new TextView(this);
-        verBadge.setText("v4.0");
+        verBadge.setText("v4.1");
         verBadge.setTextSize(10);
         verBadge.setTypeface(null, Typeface.BOLD);
         verBadge.setTextColor(cGreen);
@@ -1346,10 +1417,22 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         chipScroll.addView(modeRow);
         page.addView(chipScroll);
 
-        // v3.9 / v4.0: Accesos rápidos a la vista (sin esconder tus funciones estrella)
+        // v3.9 / v4.0 / v4.1: Accesos rápidos a la vista (sin esconder tus funciones estrella)
         LinearLayout quickRow = new LinearLayout(this);
         quickRow.setOrientation(LinearLayout.HORIZONTAL);
         quickRow.setPadding(dp(16), 0, dp(16), dp(8));
+
+        TextView qVault = makeQuickActionPill("🔒 Segura", Color.parseColor("#3B2D1F"), Color.parseColor("#FDD663"));
+        qVault.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { openSafeVaultDialog(); }
+        });
+        quickRow.addView(qVault, makeQuickLp(dp(7)));
+
+        TextView qConv = makeQuickActionPill("🔄 Convertir", Color.parseColor("#1D3D2B"), Color.parseColor("#81C995"));
+        qConv.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showAudioConverterPickerDialog(); }
+        });
+        quickRow.addView(qConv, makeQuickLp(dp(7)));
 
         TextView qQueues = makeQuickActionPill("📚 Colas", cPrimarySoft, cPrimary);
         qQueues.setOnClickListener(new View.OnClickListener() {
@@ -1665,6 +1748,46 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         page.addView(activeListView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
+        // v4.1: Posicionar cursor exactamente en la canción siguiente (o restaurar scroll)
+        if (pendingScrollSongId >= 0 && currentSongList != null && !currentSongList.isEmpty()) {
+            int targetIdx = -1;
+            for (int i = 0; i < currentSongList.size(); i++) {
+                if (currentSongList.get(i).id == pendingScrollSongId) {
+                    targetIdx = i;
+                    break;
+                }
+            }
+            if (targetIdx >= 0) {
+                final int scrollIdx = targetIdx;
+                final int offset = savedSongFirstPos >= 0 ? Math.max(0, savedSongTopOffset) : dp(8);
+                flashSongId = pendingScrollSongId;
+                activeListView.post(new Runnable() {
+                    @Override public void run() {
+                        if (activeListView != null && scrollIdx < activeListView.getCount()) {
+                            activeListView.setSelectionFromTop(scrollIdx, offset);
+                        }
+                    }
+                });
+                uiHandler.postDelayed(new Runnable() {
+                    @Override public void run() {
+                        flashSongId = -1L;
+                        if (activeAdapter != null) activeAdapter.notifyDataSetChanged();
+                    }
+                }, 2600);
+            }
+            pendingScrollSongId = -1L;
+        } else if (savedSongFirstPos > 0 || savedSongTopOffset != 0) {
+            final int restorePos = savedSongFirstPos;
+            final int restoreOff = savedSongTopOffset;
+            activeListView.post(new Runnable() {
+                @Override public void run() {
+                    if (activeListView != null && restorePos >= 0 && restorePos < activeListView.getCount()) {
+                        activeListView.setSelectionFromTop(restorePos, restoreOff);
+                    }
+                }
+            });
+        }
+
         // Búsqueda instantánea completa (título, original, artista, álbum, género y carpeta)
         searchInput.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
@@ -1699,6 +1822,11 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 selectedGroupName = null;
                 selectedPlaylistId = -1;
                 selectedPlaylistName = null;
+                savedSongFirstPos = -1;
+                savedSongTopOffset = 0;
+                pendingScrollSongId = -1L;
+                savedVideoScrollY = 0;
+                pendingScrollVideoId = -1L;
                 if (mode != MODE_STORAGE) currentStorageDir = null;
                 renderExploreTab();
             }
@@ -4752,6 +4880,10 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     }
 
     private void applySongRename(Song target, String newTitle) {
+        // v4.1: Recordar la canción inmediatamente debajo ANTES de reordenar la lista
+        List<Song> visibleList = (activeTab == TAB_MARKED) ? getMarkedSongs() : getDisplayedExploreSongs();
+        pendingScrollSongId = findNextSongId(visibleList, target.id);
+
         boolean restore = (newTitle == null || newTitle.trim().isEmpty()
                 || newTitle.trim().equals(target.originalTitle));
         String finalTitle = restore ? target.originalTitle : newTitle.trim();
@@ -5032,6 +5164,22 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 public void onClick(View v) {
                     dlg.dismiss();
                     showTrimDialog(song);
+                }
+            }));
+
+            box.addView(makeMenuRow("🔄  Convertir formato (M4A / WAV)", cPrimary, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    dlg.dismiss();
+                    showAudioConverterDialog(song);
+                }
+            }));
+
+            box.addView(makeMenuRow("🔒  Mover a Carpeta Segura (PIN)", Color.parseColor("#E37400"), new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    dlg.dismiss();
+                    confirmLockSongToVault(song);
                 }
             }));
         }
@@ -6943,8 +7091,9 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
 
     // ---- Bloque 6: Videos locales y soporte TV ----
     private View buildVideosPanel() {
-        ScrollView sv = new ScrollView(this);
+        final ScrollView sv = new ScrollView(this);
         sv.setBackgroundColor(cBg);
+        activeVideoScrollView = sv;
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setPadding(dp(16), dp(8), dp(16), dp(28));
@@ -6964,13 +7113,49 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         }
 
         List<VideoItem> videos = VideoItem.scanAll(this);
+        boolean anyRenamed = false;
+        for (VideoItem vi : videos) {
+            String custom = prefs.getCustomVideoTitle(vi.id);
+            if (custom != null && !custom.trim().isEmpty()) {
+                vi.title = custom.trim();
+                anyRenamed = true;
+            }
+        }
+        if (prefs.getSortMode() == Prefs.SORT_NAME || anyRenamed) {
+            java.util.Collections.sort(videos, new java.util.Comparator<VideoItem>() {
+                @Override
+                public int compare(VideoItem a, VideoItem b) {
+                    return Song.compareNatural(a.title, b.title);
+                }
+            });
+        }
+        lastRenderedVideos = new ArrayList<>(videos);
+
+        LinearLayout hdrRow = new LinearLayout(this);
+        hdrRow.setOrientation(LinearLayout.HORIZONTAL);
+        hdrRow.setGravity(Gravity.CENTER_VERTICAL);
+        hdrRow.setPadding(0, 0, 0, dp(10));
+
         TextView hdr = new TextView(this);
-        hdr.setText("Videos locales (" + videos.size() + ") · MP4, MKV, AVI, MOV, TS, M2TS, WebM");
+        hdr.setText("Videos locales (" + videos.size() + ") · miniaturas y orden natural");
         hdr.setTextSize(12);
         hdr.setTextColor(cTextMuted);
-        hdr.setPadding(0, 0, 0, dp(10));
-        col.addView(hdr);
+        hdrRow.addView(hdr, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        TextView vVaultBtn = new TextView(this);
+        vVaultBtn.setText("🔒 Segura");
+        vVaultBtn.setTextSize(11);
+        vVaultBtn.setTypeface(null, Typeface.BOLD);
+        vVaultBtn.setTextColor(Color.parseColor("#FDD663"));
+        vVaultBtn.setPadding(dp(9), dp(4), dp(9), dp(4));
+        vVaultBtn.setBackground(roundRect(Color.parseColor("#3B2D1F"), 10, 0, 0));
+        vVaultBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { openSafeVaultDialog(); }
+        });
+        hdrRow.addView(vVaultBtn);
+        col.addView(hdrRow);
+
+        final Map<Long, View> rowViewsById = new HashMap<>();
         if (videos.isEmpty()) {
             TextView empty = new TextView(this);
             empty.setText("No se encontraron videos en el teléfono.\nCuando tengas videos en Files (MP4, MKV, AVI, MOV, TS, M2TS o WebM), aparecerán aquí.");
@@ -6980,24 +7165,60 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             empty.setPadding(dp(16), dp(36), dp(16), dp(20));
             col.addView(empty);
         } else {
+            final int thumbW = dp(74);
+            final int thumbH = dp(48);
+            final float thumbR = dp(9);
             for (final VideoItem vItem : videos) {
-                LinearLayout row = new LinearLayout(this);
+                final boolean isFlash = (vItem.id == flashVideoId);
+                final LinearLayout row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setBackground(roundRect(cSurfaceAlt, 14, cBorder, Math.max(1, dp(0.5f))));
-                row.setPadding(dp(12), dp(10), dp(12), dp(10));
+                row.setBackground(isFlash
+                        ? roundRect(cGreenSoft, 14, cGreen, dp(1.8f))
+                        : roundRect(cSurfaceAlt, 14, cBorder, Math.max(1, dp(0.5f))));
+                row.setPadding(dp(10), dp(8), dp(10), dp(8));
                 LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 rlp.bottomMargin = dp(8);
+                rowViewsById.put(vItem.id, row);
 
-                TextView icon = new TextView(this);
-                icon.setText(vItem.isIso() ? "💿" : "🎬");
-                icon.setTextSize(20);
-                icon.setGravity(Gravity.CENTER);
-                icon.setBackground(roundRect(cPrimarySoft, 10, 0, 0));
-                LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(44), dp(44));
-                ilp.rightMargin = dp(12);
-                row.addView(icon, ilp);
+                // Miniatura real del video con esquinas redondeadas y duración
+                FrameLayout thumbWrap = new FrameLayout(this);
+                thumbWrap.setBackground(roundRect(cPrimarySoft, 9, 0, 0));
+                LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(thumbW, thumbH);
+                tLp.rightMargin = dp(11);
+
+                TextView fallbackIcon = new TextView(this);
+                fallbackIcon.setText(vItem.isIso() ? "💿" : "🎬");
+                fallbackIcon.setTextSize(20);
+                fallbackIcon.setGravity(Gravity.CENTER);
+                thumbWrap.addView(fallbackIcon, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+                ImageView thumbIv = new ImageView(this);
+                thumbIv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                thumbIv.setVisibility(View.GONE);
+                thumbWrap.addView(thumbIv, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+                if (vItem.durationMs > 0) {
+                    TextView durBadge = new TextView(this);
+                    durBadge.setText(vItem.getFormattedDuration());
+                    durBadge.setTextSize(9);
+                    durBadge.setTypeface(null, Typeface.BOLD);
+                    durBadge.setTextColor(Color.WHITE);
+                    durBadge.setPadding(dp(4), dp(1), dp(4), dp(1));
+                    durBadge.setBackground(roundRect(Color.parseColor("#B3000000"), 5, 0, 0));
+                    FrameLayout.LayoutParams dLp = new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                            Gravity.BOTTOM | Gravity.END);
+                    dLp.rightMargin = dp(3);
+                    dLp.bottomMargin = dp(3);
+                    thumbWrap.addView(durBadge, dLp);
+                }
+
+                VideoThumbLoader.loadInto(this, vItem, thumbIv, fallbackIcon, thumbW, thumbH, thumbR);
+                row.addView(thumbWrap, tLp);
 
                 LinearLayout info = new LinearLayout(this);
                 info.setOrientation(LinearLayout.VERTICAL);
@@ -7005,17 +7226,20 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 title.setText(vItem.title);
                 title.setTextSize(14);
                 title.setTypeface(null, Typeface.BOLD);
-                title.setTextColor(cText);
+                title.setTextColor(isFlash ? cGreen : cText);
                 title.setSingleLine(true);
                 title.setEllipsize(TextUtils.TruncateAt.END);
                 info.addView(title);
 
                 String res = vItem.getResolutionLabel();
                 String ext = vItem.extension.isEmpty() ? "" : " · " + vItem.extension.toUpperCase(Locale.ROOT);
+                String renTag = (!vItem.title.equals(vItem.originalTitle)) ? " · ✎" : "";
                 TextView meta = new TextView(this);
-                meta.setText(vItem.folder + " · " + vItem.getFormattedDuration() + (res.isEmpty() ? "" : " · " + res) + ext);
+                meta.setText(vItem.folder + (res.isEmpty() ? "" : " · " + res) + ext + renTag);
                 meta.setTextSize(11);
                 meta.setTextColor(cTextMuted);
+                meta.setSingleLine(true);
+                meta.setEllipsize(TextUtils.TruncateAt.END);
                 info.addView(meta);
                 row.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -7030,12 +7254,16 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 vMoreBtn.setTypeface(null, Typeface.BOLD);
                 vMoreBtn.setContentDescription("Opciones de video");
                 vMoreBtn.setOnClickListener(new View.OnClickListener() {
-                    @Override public void onClick(View v) { showVideoActionsDialog(vItem); }
+                    @Override public void onClick(View v) {
+                        savedVideoScrollY = sv.getScrollY();
+                        showVideoActionsDialog(vItem);
+                    }
                 });
                 row.addView(vMoreBtn);
 
                 row.setOnLongClickListener(new View.OnLongClickListener() {
                     @Override public boolean onLongClick(View v) {
+                        savedVideoScrollY = sv.getScrollY();
                         showVideoActionsDialog(vItem);
                         return true;
                     }
@@ -7044,6 +7272,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 row.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
+                        savedVideoScrollY = sv.getScrollY();
                         if (vItem.isIso()) {
                             Toast.makeText(MainActivity.this,
                                     "Los archivos ISO de DVD requieren integrar LibVLC para reproducir menús y video.",
@@ -7063,6 +7292,36 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             }
         }
         sv.addView(col);
+
+        // v4.1: Restaurar posición exacta o posicionar cursor en el video inmediatamente debajo
+        final long targetVid = pendingScrollVideoId;
+        final int restoreY = savedVideoScrollY;
+        pendingScrollVideoId = -1L;
+        if (targetVid >= 0 && rowViewsById.containsKey(targetVid)) {
+            final View targetRow = rowViewsById.get(targetVid);
+            flashVideoId = targetVid;
+            sv.post(new Runnable() {
+                @Override public void run() {
+                    int y = Math.max(0, targetRow.getTop() - dp(12));
+                    sv.scrollTo(0, y);
+                    targetRow.setBackground(roundRect(cGreenSoft, 14, cGreen, dp(1.8f)));
+                }
+            });
+            uiHandler.postDelayed(new Runnable() {
+                @Override public void run() {
+                    flashVideoId = -1L;
+                    if (activeVideoScrollView == sv) {
+                        targetRow.setBackground(roundRect(cSurfaceAlt, 14, cBorder, Math.max(1, dp(0.5f))));
+                    }
+                }
+            }, 2600);
+        } else if (restoreY > 0) {
+            sv.post(new Runnable() {
+                @Override public void run() {
+                    sv.scrollTo(0, restoreY);
+                }
+            });
+        }
         return sv;
     }
 
@@ -7242,7 +7501,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 updatePlayerDialogContent();
             }
         }));
-        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v4.0)", cText, new View.OnClickListener() {
+        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v4.1)", cText, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 dlg.dismiss();
                 showAboutChangelogDialog();
@@ -7428,7 +7687,12 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     }
 
     private void showAboutChangelogDialog() {
-        String log = "v4.0 — EQ Paramétrico / AutoEq, Múltiples Colas (Musicolet) y Cadena de Audio\n"
+        String log = "v4.1 — Scroll Inteligente, Videos Pro, Convertidor y Carpeta Segura\n"
+                + "• Cursor y scroll exacto: al renombrar, borrar, proteger o volver de un video, la lista NO regresa arriba; se queda abajo y apunta justo a la canción o video inmediatamente debajo (con resalte breve).\n"
+                + "• Videos mejorados: miniaturas reales con esquinas redondeadas y duración al lado de cada nombre, opción «Renombrar video» (orden natural 01, 02, 10) y «Eliminar definitivamente» (además de Papelera 30 días).\n"
+                + "• Convertidor de audio offline (0 MB extra): convierte canciones a M4A (AAC 128/192/256/320 kbps) o WAV (PCM sin pérdida) en Music/OTBM_Convertidas/ con barra de progreso y cancelar.\n"
+                + "• Carpeta Segura con clave / PIN (SHA-256 + salt): mueve canciones y videos a una bóveda privada con .nomedia oculta de Files y Galería, con reproducción interna, restaurar y bloqueo inmediato.\n\n"
+                + "v4.0 — EQ Paramétrico / AutoEq, Múltiples Colas (Musicolet) y Cadena de Audio\n"
                 + "• EQ Paramétrico real con filtros biquad RBJ (PK, LSC, HSC: frecuencia, ganancia y Q) + 6 presets audiófilos listos.\n"
                 + "• Importador de perfiles AutoEq / Equalizer APO (.txt desde Files o pegando el texto) con compensación automática de preamplificador.\n"
                 + "• Múltiples colas simultáneas (📚 Colas): hasta 8 colas independientes (Principal, Gym, Viaje…) guardando canción y milisegundo exacto al cambiar.\n"
@@ -7735,6 +7999,12 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         LinearLayout menu = new LinearLayout(this);
         menu.setOrientation(LinearLayout.VERTICAL);
 
+        menu.addView(makeMenuRow("🔒  Carpeta Segura con clave (audios y videos)", Color.parseColor("#E37400"), new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); openSafeVaultDialog(); }
+        }));
+        menu.addView(makeMenuRow("🔄  Convertidor de audio (M4A / WAV offline)", cGreen, new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); showAudioConverterPickerDialog(); }
+        }));
         menu.addView(makeMenuRow("📚  Múltiples colas simultáneas (Musicolet)", cPrimary, new View.OnClickListener() {
             @Override public void onClick(View v) { dlg.dismiss(); showMultiQueueDialog(); }
         }));
@@ -9314,6 +9584,762 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             carMarkBtn.setBackground(roundRect(mk ? Color.parseColor("#1D3D2B") : Color.parseColor("#1E242C"),
                     26, mk ? Color.parseColor("#81C995") : Color.parseColor("#303842"), Math.max(1, dp(1))));
         }
+    }
+
+    // ---- v4.1: Scroll inteligente, Videos (renombrar/borrar definitivo/miniaturas), Convertidor y Carpeta Segura ----
+    private long findNextSongId(List<Song> list, long targetId) {
+        if (list == null || list.size() <= 1) return -1L;
+        for (int i = 0; i < list.size(); i++) {
+            if (list.get(i).id == targetId) {
+                if (i + 1 < list.size()) return list.get(i + 1).id;
+                if (i - 1 >= 0) return list.get(i - 1).id;
+                return -1L;
+            }
+        }
+        return -1L;
+    }
+
+    private long findNextVideoId(List<VideoItem> list, long targetId) {
+        if (list == null || list.size() <= 1) return -1L;
+        for (int i = 0; i < list.size(); i++) {
+            if (list.get(i).id == targetId) {
+                if (i + 1 < list.size()) return list.get(i + 1).id;
+                if (i - 1 >= 0) return list.get(i - 1).id;
+                return -1L;
+            }
+        }
+        return -1L;
+    }
+
+    private void showRenameVideoDialog(final VideoItem vItem) {
+        if (vItem == null) return;
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(20), dp(20), dp(16));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView heading = new TextView(this);
+        heading.setText("Renombrar video");
+        heading.setTextSize(18);
+        heading.setTypeface(null, Typeface.BOLD);
+        heading.setTextColor(cText);
+        box.addView(heading);
+
+        TextView origLabel = new TextView(this);
+        origLabel.setText("Original: " + vItem.originalTitle);
+        origLabel.setTextSize(12);
+        origLabel.setTextColor(cTextMuted);
+        origLabel.setPadding(0, dp(4), 0, dp(10));
+        origLabel.setMaxLines(2);
+        origLabel.setEllipsize(TextUtils.TruncateAt.END);
+        box.addView(origLabel);
+
+        final EditText input = new EditText(this);
+        input.setText(vItem.title);
+        input.setSelectAllOnFocus(true);
+        input.setSingleLine(true);
+        input.setTextSize(15);
+        input.setTextColor(cText);
+        input.setHintTextColor(cTextMuted);
+        input.setHint("Escribe el nuevo nombre");
+        input.setPadding(dp(12), dp(10), dp(12), dp(10));
+        input.setBackground(roundRect(cSurfaceAlt, 12, cBorder, dp(1)));
+        box.addView(input, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView tip = new TextView(this);
+        tip.setText("Tip: usa «01 - », «02 - » para ordenarlos a tu gusto. Al guardar, el cursor pasará al video de abajo sin volver arriba.");
+        tip.setTextSize(12);
+        tip.setTextColor(cTextMuted);
+        tip.setPadding(0, dp(8), 0, dp(14));
+        box.addView(tip);
+
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+
+        TextView cancelBtn = new TextView(this);
+        cancelBtn.setText("Cancelar");
+        cancelBtn.setTextSize(14);
+        cancelBtn.setTypeface(null, Typeface.BOLD);
+        cancelBtn.setTextColor(cTextMuted);
+        cancelBtn.setPadding(dp(14), dp(10), dp(14), dp(10));
+        cancelBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); }
+        });
+        btnRow.addView(cancelBtn);
+
+        TextView saveBtn = new TextView(this);
+        saveBtn.setText("Guardar");
+        saveBtn.setTextSize(14);
+        saveBtn.setTypeface(null, Typeface.BOLD);
+        saveBtn.setTextColor(Color.WHITE);
+        saveBtn.setPadding(dp(18), dp(10), dp(18), dp(10));
+        saveBtn.setBackground(roundRect(cPrimary, 18, 0, 0));
+        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sLp.leftMargin = dp(8);
+        saveBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                String typed = input.getText().toString().trim();
+                if (typed.isEmpty()) {
+                    Toast.makeText(MainActivity.this, "Escribe un nombre o toca Restaurar original", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                applyVideoRename(vItem, typed);
+                dlg.dismiss();
+            }
+        });
+        btnRow.addView(saveBtn, sLp);
+        box.addView(btnRow);
+
+        if (!vItem.title.equals(vItem.originalTitle)) {
+            TextView restoreBtn = new TextView(this);
+            restoreBtn.setText("↺ Restaurar nombre original");
+            restoreBtn.setTextSize(13);
+            restoreBtn.setTypeface(null, Typeface.BOLD);
+            restoreBtn.setTextColor(cPrimary);
+            restoreBtn.setGravity(Gravity.CENTER);
+            restoreBtn.setPadding(dp(10), dp(10), dp(10), dp(6));
+            restoreBtn.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    applyVideoRename(vItem, null);
+                    dlg.dismiss();
+                }
+            });
+            box.addView(restoreBtn);
+        }
+
+        dlg.setContentView(box);
+        Window dw = dlg.getWindow();
+        if (dw != null) {
+            dw.setBackgroundDrawableResource(android.R.color.transparent);
+            dw.setLayout(Math.min(dp(340), getResources().getDisplayMetrics().widthPixels - dp(32)),
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            dw.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        }
+        dlg.show();
+        input.requestFocus();
+    }
+
+    private void applyVideoRename(VideoItem target, String newTitle) {
+        pendingScrollVideoId = findNextVideoId(lastRenderedVideos, target.id);
+        boolean restore = (newTitle == null || newTitle.trim().isEmpty()
+                || newTitle.trim().equals(target.originalTitle));
+        String finalTitle = restore ? target.originalTitle : newTitle.trim();
+        prefs.setCustomVideoTitle(target.id, restore ? null : finalTitle);
+        target.title = finalTitle;
+        renderExploreTab();
+        Toast.makeText(this, restore ? "Nombre de video restaurado ✓" : "Video renombrado ✓ (cursor en el siguiente)", Toast.LENGTH_SHORT).show();
+    }
+
+    private void confirmPermanentDeleteVideo(final VideoItem vItem) {
+        if (vItem == null) return;
+        new AlertDialog.Builder(this)
+                .setTitle("🔥 Eliminar definitivamente")
+                .setMessage("¿Borrar para siempre «" + vItem.title + "»?\n\nEsta acción NO lo envía a la papelera de 30 días y no se puede deshacer.")
+                .setPositiveButton("Eliminar para siempre", new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface d, int w) {
+                        pendingScrollVideoId = findNextVideoId(lastRenderedVideos, vItem.id);
+                        requestPermanentDeleteVideo(vItem);
+                    }
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void requestPermanentDeleteVideo(VideoItem vItem) {
+        if (vItem == null) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && vItem.contentUri != null) {
+            try {
+                List<Uri> uris = new ArrayList<>();
+                uris.add(vItem.contentUri);
+                pendingDeleteVideos.clear();
+                pendingDeleteVideos.add(vItem);
+                PendingIntent pi = MediaStore.createDeleteRequest(getContentResolver(), uris);
+                startIntentSenderForResult(pi.getIntentSender(), REQ_DELETE_VIDEOS, null, 0, 0, 0);
+                return;
+            } catch (Exception e) {
+                pendingDeleteVideos.clear();
+            }
+        }
+        boolean deleted = false;
+        if (vItem.contentUri != null) {
+            try { deleted = getContentResolver().delete(vItem.contentUri, null, null) > 0; } catch (Throwable ignored) {}
+        }
+        if (!deleted && vItem.path != null && !vItem.path.isEmpty()) {
+            try { File f = new File(vItem.path); deleted = !f.exists() || f.delete(); } catch (Throwable ignored) {}
+        }
+        if (deleted) {
+            Toast.makeText(this, "Video eliminado definitivamente ✓", Toast.LENGTH_LONG).show();
+            renderExploreTab();
+        } else {
+            pendingScrollVideoId = -1L;
+            Toast.makeText(this, "No se pudo eliminar el video definitivamente", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    // ---- Convertidor de audio nativo offline (M4A/AAC y WAV — 0 MB extra) ----
+    private void showAudioConverterPickerDialog() {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(18), dp(18), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView t = new TextView(this);
+        t.setText("🔄 Convertidor de audio (offline)");
+        t.setTextSize(17);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(cText);
+        box.addView(t);
+
+        TextView sub = new TextView(this);
+        sub.setText("Elige la canción que deseas convertir a M4A (AAC) o WAV sin perder internet ni espacio en la app.");
+        sub.setTextSize(12);
+        sub.setTextColor(cTextMuted);
+        sub.setPadding(0, dp(4), 0, dp(10));
+        box.addView(sub);
+
+        Song cur = musicService != null ? musicService.getCurrentSong() : null;
+        if (cur != null && cur.id > 0 && cur.path != null && !cur.path.startsWith("http")) {
+            final Song curFinal = cur;
+            box.addView(makeMenuRow("▶  Canción actual: " + cur.title, cGreen, new View.OnClickListener() {
+                @Override public void onClick(View v) { dlg.dismiss(); showAudioConverterDialog(curFinal); }
+            }));
+        }
+
+        ScrollView sv = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        int shown = 0;
+        for (final Song s : allSongs) {
+            if (s.id <= 0 || s.path == null || s.path.startsWith("http")) continue;
+            String ext = !s.extension.isEmpty() ? s.extension.toUpperCase(Locale.ROOT) : "AUDIO";
+            list.addView(makeMenuRow("🎵  " + s.title + "  (" + ext + ")", cText, new View.OnClickListener() {
+                @Override public void onClick(View v) { dlg.dismiss(); showAudioConverterDialog(s); }
+            }));
+            if (++shown >= 40) break;
+        }
+        if (shown == 0) {
+            TextView emp = new TextView(this);
+            emp.setText("No hay canciones locales disponibles.");
+            emp.setTextColor(cTextMuted);
+            emp.setPadding(dp(8), dp(16), dp(8), dp(16));
+            list.addView(emp);
+        }
+        sv.addView(list);
+        box.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(290)));
+        showRoundedDialog(dlg, box);
+    }
+
+    private void showAudioConverterDialog(final Song song) {
+        if (song == null) return;
+        final String[] options = {
+            "M4A (AAC · 128 kbps · ligero para WhatsApp)",
+            "M4A (AAC · 192 kbps · calidad equilibrada)",
+            "M4A (AAC · 256 kbps · alta calidad)",
+            "M4A (AAC · 320 kbps · máxima calidad AAC)",
+            "WAV (PCM 16-bit · sin pérdida)"
+        };
+        final String[] fmts = {AudioConverter.FMT_M4A, AudioConverter.FMT_M4A, AudioConverter.FMT_M4A, AudioConverter.FMT_M4A, AudioConverter.FMT_WAV};
+        final int[] brs = {128, 192, 256, 320, 0};
+
+        new AlertDialog.Builder(this)
+                .setTitle("Convertir: " + song.title)
+                .setItems(options, new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface d, int which) {
+                        runAudioConversion(song, fmts[which], brs[which]);
+                    }
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void runAudioConversion(final Song song, final String fmt, final int bitrateKbps) {
+        final java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean(false);
+        final Dialog pDlg = new Dialog(this);
+        pDlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        pDlg.setCancelable(false);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(18), dp(20), dp(16));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView head = new TextView(this);
+        head.setText("🔄 Convirtiendo audio…");
+        head.setTextSize(16);
+        head.setTypeface(null, Typeface.BOLD);
+        head.setTextColor(cText);
+        box.addView(head);
+
+        final TextView statusTv = new TextView(this);
+        statusTv.setText("Preparando «" + song.title + "»…");
+        statusTv.setTextSize(13);
+        statusTv.setTextColor(cTextMuted);
+        statusTv.setPadding(0, dp(6), 0, dp(10));
+        box.addView(statusTv);
+
+        final ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100);
+        bar.setProgress(2);
+        box.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView cancelBtn = new TextView(this);
+        cancelBtn.setText("Cancelar");
+        cancelBtn.setTextSize(14);
+        cancelBtn.setTypeface(null, Typeface.BOLD);
+        cancelBtn.setTextColor(Color.parseColor("#D93025"));
+        cancelBtn.setGravity(Gravity.END);
+        cancelBtn.setPadding(dp(8), dp(12), dp(4), dp(2));
+        cancelBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                cancelled.set(true);
+                statusTv.setText("Cancelando…");
+            }
+        });
+        box.addView(cancelBtn);
+
+        pDlg.setContentView(box);
+        Window w = pDlg.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawableResource(android.R.color.transparent);
+            w.setLayout(Math.min(dp(340), getResources().getDisplayMetrics().widthPixels - dp(32)),
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        pDlg.show();
+
+        AudioConverter.convertAsync(this, song, fmt, bitrateKbps, cancelled, new AudioConverter.Callback() {
+            @Override public void onProgress(int percent, String statusText) {
+                bar.setProgress(percent);
+                statusTv.setText(statusText);
+            }
+            @Override public void onDone(final Uri outputUri, String displayPath, long sizeBytes) {
+                try { pDlg.dismiss(); } catch (Throwable ignored) {}
+                String mb = String.format(Locale.US, "%.2f MB", sizeBytes / (1024.0 * 1024.0));
+                loadSongsFromDevice();
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("✅ Conversión completada")
+                        .setMessage("Guardado en:\n" + displayPath + "\nTamaño: " + mb + "\n\nNota: esta app usa el motor nativo de Android (M4A/AAC y WAV) sin añadir peso extra al APK.")
+                        .setPositiveButton("Aceptar", null)
+                        .setNeutralButton("Compartir", new android.content.DialogInterface.OnClickListener() {
+                            @Override public void onClick(android.content.DialogInterface d, int which) {
+                                if (outputUri != null) {
+                                    Intent si = new Intent(Intent.ACTION_SEND);
+                                    si.setType(AudioConverter.FMT_WAV.equals(fmt) ? "audio/x-wav" : "audio/mp4");
+                                    si.putExtra(Intent.EXTRA_STREAM, outputUri);
+                                    si.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                    startActivity(Intent.createChooser(si, "Compartir audio convertido"));
+                                }
+                            }
+                        })
+                        .show();
+            }
+            @Override public void onError(String message) {
+                try { pDlg.dismiss(); } catch (Throwable ignored) {}
+                Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    // ---- Carpeta Segura (Bóveda privada con PIN SHA-256 + salt) ----
+    private void openSafeVaultDialog() {
+        if (!SafeVaultManager.hasPin(this)) {
+            showVaultSetPinDialog(false);
+        } else if (vaultUnlockedSession) {
+            showVaultContentsDialog();
+        } else {
+            showVaultUnlockDialog();
+        }
+    }
+
+    private void showVaultSetPinDialog(final boolean changing) {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(18), dp(20), dp(16));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView t = new TextView(this);
+        t.setText(changing ? "🔑 Cambiar clave de Carpeta Segura" : "🔒 Crear Carpeta Segura");
+        t.setTextSize(17);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(cText);
+        box.addView(t);
+
+        TextView warn = new TextView(this);
+        warn.setText("Crea un PIN de al menos 4 dígitos o letras. Tus archivos privados se mueven dentro de la app para ocultarlos también de Files y Galería.\n⚠ Si desinstalas la app sin sacarlos antes, Android los borrará.");
+        warn.setTextSize(12);
+        warn.setTextColor(cTextMuted);
+        warn.setPadding(0, dp(6), 0, dp(10));
+        box.addView(warn);
+
+        final EditText p1 = new EditText(this);
+        p1.setHint("Nueva clave (mínimo 4 caracteres)");
+        p1.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        p1.setTextColor(cText);
+        p1.setHintTextColor(cTextMuted);
+        p1.setPadding(dp(12), dp(10), dp(12), dp(10));
+        p1.setBackground(roundRect(cSurfaceAlt, 12, cBorder, dp(1)));
+        box.addView(p1, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final EditText p2 = new EditText(this);
+        p2.setHint("Repite la clave");
+        p2.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        p2.setTextColor(cText);
+        p2.setHintTextColor(cTextMuted);
+        p2.setPadding(dp(12), dp(10), dp(12), dp(10));
+        p2.setBackground(roundRect(cSurfaceAlt, 12, cBorder, dp(1)));
+        LinearLayout.LayoutParams p2Lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        p2Lp.topMargin = dp(8);
+        box.addView(p2, p2Lp);
+
+        TextView saveBtn = makeMenuRow("🔒  Guardar clave y abrir bóveda", Color.WHITE, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                String a = p1.getText().toString().trim();
+                String b = p2.getText().toString().trim();
+                if (a.length() < 4) {
+                    Toast.makeText(MainActivity.this, "La clave debe tener al menos 4 caracteres", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (!a.equals(b)) {
+                    Toast.makeText(MainActivity.this, "Las dos claves no coinciden", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                SafeVaultManager.setPin(MainActivity.this, a);
+                vaultUnlockedSession = true;
+                dlg.dismiss();
+                Toast.makeText(MainActivity.this, "Carpeta Segura protegida ✓", Toast.LENGTH_SHORT).show();
+                showVaultContentsDialog();
+            }
+        });
+        saveBtn.setGravity(Gravity.CENTER);
+        saveBtn.setBackground(roundRect(cPrimary, 14, 0, 0));
+        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sLp.topMargin = dp(12);
+        box.addView(saveBtn, sLp);
+
+        showRoundedDialog(dlg, box);
+    }
+
+    private void showVaultUnlockDialog() {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(18), dp(20), dp(16));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView t = new TextView(this);
+        t.setText("🔒 Carpeta Segura bloqueada");
+        t.setTextSize(17);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(cText);
+        box.addView(t);
+
+        TextView sub = new TextView(this);
+        sub.setText("Escribe tu clave para ver y reproducir tus " + SafeVaultManager.getItemCount(this) + " archivos privados.");
+        sub.setTextSize(12);
+        sub.setTextColor(cTextMuted);
+        sub.setPadding(0, dp(4), 0, dp(10));
+        box.addView(sub);
+
+        final EditText input = new EditText(this);
+        input.setHint("Clave / PIN");
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        input.setTextColor(cText);
+        input.setHintTextColor(cTextMuted);
+        input.setPadding(dp(12), dp(10), dp(12), dp(10));
+        input.setBackground(roundRect(cSurfaceAlt, 12, cBorder, dp(1)));
+        box.addView(input, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView openBtn = makeMenuRow("🔓  Desbloquear", Color.WHITE, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (SafeVaultManager.checkPin(MainActivity.this, input.getText().toString())) {
+                    vaultUnlockedSession = true;
+                    dlg.dismiss();
+                    showVaultContentsDialog();
+                } else {
+                    Toast.makeText(MainActivity.this, "Clave incorrecta", Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+        openBtn.setGravity(Gravity.CENTER);
+        openBtn.setBackground(roundRect(cPrimary, 14, 0, 0));
+        LinearLayout.LayoutParams oLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        oLp.topMargin = dp(12);
+        box.addView(openBtn, oLp);
+
+        showRoundedDialog(dlg, box);
+    }
+
+    private void showVaultContentsDialog() {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(16), dp(18), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        LinearLayout hdr = new LinearLayout(this);
+        hdr.setOrientation(LinearLayout.HORIZONTAL);
+        hdr.setGravity(Gravity.CENTER_VERTICAL);
+        TextView t = new TextView(this);
+        t.setText("🔓 Carpeta Segura");
+        t.setTextSize(17);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(cText);
+        hdr.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView lockNow = new TextView(this);
+        lockNow.setText("🔒 Bloquear");
+        lockNow.setTextSize(12);
+        lockNow.setTypeface(null, Typeface.BOLD);
+        lockNow.setTextColor(Color.parseColor("#FDD663"));
+        lockNow.setPadding(dp(10), dp(5), dp(10), dp(5));
+        lockNow.setBackground(roundRect(Color.parseColor("#3B2D1F"), 12, 0, 0));
+        lockNow.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                vaultUnlockedSession = false;
+                dlg.dismiss();
+                Toast.makeText(MainActivity.this, "Carpeta Segura bloqueada 🔒", Toast.LENGTH_SHORT).show();
+            }
+        });
+        hdr.addView(lockNow);
+        box.addView(hdr);
+
+        TextView note = new TextView(this);
+        note.setText("Usa el menú ⋮ en cualquier canción o video para moverlo aquí. Los archivos guardados aquí están ocultos de Files y Galería.\n⚠ Saca tus archivos antes de desinstalar la app.");
+        note.setTextSize(11);
+        note.setTextColor(cTextMuted);
+        note.setPadding(0, dp(4), 0, dp(10));
+        box.addView(note);
+
+        List<SafeVaultManager.VaultItem> items = SafeVaultManager.loadItems(this);
+        ScrollView sv = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+
+        if (items.isEmpty()) {
+            TextView emp = new TextView(this);
+            emp.setText("Tu bóveda está vacía.\nToca ⋮ → «Mover a Carpeta Segura (PIN)» en cualquier canción o video.");
+            emp.setTextSize(13);
+            emp.setTextColor(cTextMuted);
+            emp.setGravity(Gravity.CENTER);
+            emp.setPadding(dp(12), dp(28), dp(12), dp(28));
+            list.addView(emp);
+        } else {
+            for (final SafeVaultManager.VaultItem it : items) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(10), dp(9), dp(10), dp(9));
+                row.setBackground(roundRect(cSurfaceAlt, 12, cBorder, Math.max(1, dp(0.5f))));
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rlp.bottomMargin = dp(7);
+
+                FrameLayout iconWrap = new FrameLayout(this);
+                iconWrap.setBackground(roundRect(cPrimarySoft, 8, 0, 0));
+                TextView ic = new TextView(this);
+                ic.setText(it.isVideo ? "🎬" : "🎵");
+                ic.setTextSize(18);
+                ic.setGravity(Gravity.CENTER);
+                iconWrap.addView(ic, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                ImageView iv = new ImageView(this);
+                iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                iv.setVisibility(View.GONE);
+                iconWrap.addView(iv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                if (it.isVideo) {
+                    VideoThumbLoader.loadVaultVideoInto(this, it.vaultPath, iv, ic, dp(52), dp(38), dp(8));
+                }
+                LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(52), dp(38));
+                ilp.rightMargin = dp(10);
+                row.addView(iconWrap, ilp);
+
+                LinearLayout info = new LinearLayout(this);
+                info.setOrientation(LinearLayout.VERTICAL);
+                TextView tt = new TextView(this);
+                tt.setText(it.title);
+                tt.setTextSize(13);
+                tt.setTypeface(null, Typeface.BOLD);
+                tt.setTextColor(cText);
+                tt.setSingleLine(true);
+                tt.setEllipsize(TextUtils.TruncateAt.END);
+                info.addView(tt);
+
+                String mb = String.format(Locale.US, "%.1f MB", it.sizeBytes / (1024.0 * 1024.0));
+                TextView mt = new TextView(this);
+                mt.setText((it.isVideo ? "Video privado" : "Audio privado") + " · " + mb);
+                mt.setTextSize(11);
+                mt.setTextColor(cTextMuted);
+                info.addView(mt);
+                row.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                TextView more = makeIconTapButton("⋮", 19, cTextMuted);
+                more.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        new AlertDialog.Builder(MainActivity.this)
+                                .setTitle(it.title)
+                                .setItems(new String[]{
+                                        "▶ Reproducir ahora",
+                                        "📤 Sacar de Carpeta Segura (restaurar)",
+                                        "🔥 Eliminar definitivamente"
+                                }, new android.content.DialogInterface.OnClickListener() {
+                                    @Override public void onClick(android.content.DialogInterface d, int w) {
+                                        if (w == 0) {
+                                            playVaultItem(it);
+                                        } else if (w == 1) {
+                                            boolean ok = SafeVaultManager.restoreItem(MainActivity.this, it);
+                                            Toast.makeText(MainActivity.this,
+                                                    ok ? "Restaurado en OTBM_Restauradas ✓" : "No se pudo restaurar",
+                                                    Toast.LENGTH_LONG).show();
+                                            dlg.dismiss();
+                                            loadSongsFromDevice();
+                                            showVaultContentsDialog();
+                                        } else if (w == 2) {
+                                            SafeVaultManager.deleteVaultItem(MainActivity.this, it);
+                                            Toast.makeText(MainActivity.this, "Eliminado de la bóveda ✓", Toast.LENGTH_SHORT).show();
+                                            dlg.dismiss();
+                                            showVaultContentsDialog();
+                                        }
+                                    }
+                                })
+                                .show();
+                    }
+                });
+                row.addView(more);
+                row.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { playVaultItem(it); }
+                });
+                list.addView(row, rlp);
+            }
+        }
+        sv.addView(list);
+        box.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(290)));
+
+        TextView chPin = makeMenuRow("🔑  Cambiar clave / PIN", cPrimary, new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); showVaultSetPinDialog(true); }
+        });
+        chPin.setGravity(Gravity.CENTER);
+        box.addView(chPin);
+
+        showRoundedDialog(dlg, box);
+    }
+
+    private void playVaultItem(SafeVaultManager.VaultItem it) {
+        if (it == null) return;
+        File f = new File(it.vaultPath);
+        if (!f.exists()) {
+            Toast.makeText(this, "El archivo privado ya no existe", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (it.isVideo) {
+            if (musicService != null && musicService.isPlaying()) musicService.pause();
+            Intent vi = new Intent(this, VideoPlayerActivity.class);
+            vi.putExtra("id", -1L);
+            vi.putExtra("title", it.title);
+            vi.putExtra("path", it.vaultPath);
+            vi.putExtra("uri", Uri.fromFile(f).toString());
+            startActivity(vi);
+        } else if (musicService != null) {
+            Song s = new Song(-Math.abs(it.id.hashCode() + 1L), it.title, it.artist.isEmpty() ? "Privado" : it.artist,
+                    "Carpeta Segura", "Privado", -1L, "Carpeta Segura", "", it.vaultPath, Uri.fromFile(f),
+                    it.durationMs, it.sizeBytes, it.addedAt);
+            List<Song> one = new ArrayList<>();
+            one.add(s);
+            musicService.playQueue(one, 0);
+            openPlayerDialog();
+        }
+    }
+
+    private void confirmLockSongToVault(final Song song) {
+        if (!SafeVaultManager.hasPin(this)) {
+            Toast.makeText(this, "Primero crea la clave de tu Carpeta Segura", Toast.LENGTH_SHORT).show();
+            showVaultSetPinDialog(false);
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("🔒 Mover a Carpeta Segura")
+                .setMessage("Se guardará «" + song.title + "» en tu bóveda privada con PIN y se quitará de la carpeta pública.\n\n⚠ Saca tus archivos antes de desinstalar la app.")
+                .setPositiveButton("Mover a bóveda", new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface d, int w) {
+                        List<Song> visibleList = (activeTab == TAB_MARKED) ? getMarkedSongs() : getDisplayedExploreSongs();
+                        pendingScrollSongId = findNextSongId(visibleList, song.id);
+                        SafeVaultManager.LockResult res = SafeVaultManager.lockSong(MainActivity.this, song);
+                        if (!res.ok) {
+                            pendingScrollSongId = -1L;
+                            Toast.makeText(MainActivity.this, res.error != null ? res.error : "Error al proteger", Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        if (res.needsSystemDeleteOriginal && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && song.contentUri != null) {
+                            try {
+                                pendingVaultItem = res.item;
+                                pendingVaultSong = song;
+                                List<Uri> uris = new ArrayList<>();
+                                uris.add(song.contentUri);
+                                PendingIntent pi = MediaStore.createDeleteRequest(getContentResolver(), uris);
+                                startIntentSenderForResult(pi.getIntentSender(), REQ_VAULT_DELETE_ORIG_AUDIO, null, 0, 0, 0);
+                                return;
+                            } catch (Exception e) {
+                                pendingVaultItem = null;
+                                pendingVaultSong = null;
+                            }
+                        }
+                        List<Song> one = new ArrayList<>();
+                        one.add(song);
+                        removeSongsFromMemoryAndQueue(one);
+                        Toast.makeText(MainActivity.this, "🔒 Guardada en Carpeta Segura ✓", Toast.LENGTH_LONG).show();
+                        loadSongsFromDevice();
+                    }
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void confirmLockVideoToVault(final VideoItem vItem) {
+        if (!SafeVaultManager.hasPin(this)) {
+            Toast.makeText(this, "Primero crea la clave de tu Carpeta Segura", Toast.LENGTH_SHORT).show();
+            showVaultSetPinDialog(false);
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("🔒 Mover video a Carpeta Segura")
+                .setMessage("Se guardará «" + vItem.title + "» en tu bóveda privada con PIN y se ocultará de Files y Galería.\n\n⚠ Saca tus archivos antes de desinstalar la app.")
+                .setPositiveButton("Mover a bóveda", new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface d, int w) {
+                        pendingScrollVideoId = findNextVideoId(lastRenderedVideos, vItem.id);
+                        SafeVaultManager.LockResult res = SafeVaultManager.lockVideo(MainActivity.this, vItem);
+                        if (!res.ok) {
+                            pendingScrollVideoId = -1L;
+                            Toast.makeText(MainActivity.this, res.error != null ? res.error : "Error al proteger", Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        if (res.needsSystemDeleteOriginal && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && vItem.contentUri != null) {
+                            try {
+                                pendingVaultItem = res.item;
+                                pendingVaultVideo = vItem;
+                                List<Uri> uris = new ArrayList<>();
+                                uris.add(vItem.contentUri);
+                                PendingIntent pi = MediaStore.createDeleteRequest(getContentResolver(), uris);
+                                startIntentSenderForResult(pi.getIntentSender(), REQ_VAULT_DELETE_ORIG_VIDEO, null, 0, 0, 0);
+                                return;
+                            } catch (Exception e) {
+                                pendingVaultItem = null;
+                                pendingVaultVideo = null;
+                            }
+                        }
+                        Toast.makeText(MainActivity.this, "🔒 Video guardado en Carpeta Segura ✓", Toast.LENGTH_LONG).show();
+                        renderExploreTab();
+                    }
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
     }
 
     // ---- v4.0: Cadena de audio en vivo, EQ Paramétrico / AutoEq y Múltiples Colas (Musicolet) ----
@@ -12303,16 +13329,35 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 startActivity(vi);
             }
         }));
+        box.addView(makeMenuRow("✎  Renombrar video", cText, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                showRenameVideoDialog(vItem);
+            }
+        }));
         box.addView(makeMenuRow("📤  Compartir video con otra app", cGreen, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 dlg.dismiss();
                 shareVideoItem(vItem);
             }
         }));
+        box.addView(makeMenuRow("🔒  Mover a Carpeta Segura (PIN)", Color.parseColor("#E37400"), new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                confirmLockVideoToVault(vItem);
+            }
+        }));
         box.addView(makeMenuRow("🗑  Enviar a la papelera (30 días)", Color.parseColor("#E37400"), new View.OnClickListener() {
             @Override public void onClick(View v) {
                 dlg.dismiss();
+                pendingScrollVideoId = findNextVideoId(lastRenderedVideos, vItem.id);
                 requestTrashVideo(vItem);
+            }
+        }));
+        box.addView(makeMenuRow("🔥  Eliminar definitivamente", Color.parseColor("#D93025"), new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                confirmPermanentDeleteVideo(vItem);
             }
         }));
         showRoundedDialog(dlg, box);
@@ -12330,10 +13375,11 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 startIntentSenderForResult(pi.getIntentSender(), REQ_TRASH_VIDEOS, null, 0, 0, 0);
             } catch (Exception e) {
                 pendingTrashVideos.clear();
+                pendingScrollVideoId = -1L;
                 Toast.makeText(this, "No se pudo mover el video a la papelera", Toast.LENGTH_SHORT).show();
             }
         } else {
-            Toast.makeText(this, "Android < 11 no tiene papelera del sistema; bórralo desde Files.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Android < 11 no tiene papelera del sistema; usa «Eliminar definitivamente».", Toast.LENGTH_LONG).show();
         }
     }
 
@@ -13577,10 +14623,11 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             Song current = musicService != null ? musicService.getCurrentSong() : null;
             boolean isCurrent = (current != null && current.id == song.id);
             boolean isPlaying = isCurrent && musicService.isPlaying();
+            boolean isFlash = (!isCurrent && song.id == flashSongId);
 
             LinearLayout outerWrap = new LinearLayout(MainActivity.this);
             outerWrap.setOrientation(LinearLayout.VERTICAL);
-            if (isCurrent) {
+            if (isCurrent || isFlash) {
                 outerWrap.setPadding(dp(8), dp(4), dp(8), dp(4));
             }
 
@@ -13590,6 +14637,9 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             if (isCurrent) {
                 row.setPadding(dp(8), dp(10), dp(6), dp(10));
                 row.setBackground(roundRect(cGreenSoft, 14, cGreen, dp(1.5f)));
+            } else if (isFlash) {
+                row.setPadding(dp(10), dp(10), dp(8), dp(10));
+                row.setBackground(roundRect(cPrimarySoft, 14, cPrimary, dp(1.6f)));
             } else {
                 row.setPadding(dp(14), dp(10), dp(10), dp(10));
                 row.setBackgroundColor(marked && !markedTabMode ? cPrimarySoft : Color.TRANSPARENT);

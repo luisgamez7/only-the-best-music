@@ -15,7 +15,8 @@ import java.util.Locale;
  */
 public class VideoItem {
     public final long id;
-    public final String title;
+    public final String originalTitle;
+    public String title;
     public final String folder;
     public final String path;
     public final Uri contentUri;
@@ -28,7 +29,9 @@ public class VideoItem {
     public VideoItem(long id, String title, String folder, String path, Uri contentUri,
                      long durationMs, long sizeBytes, int width, int height) {
         this.id = id;
-        this.title = (title != null && !title.trim().isEmpty()) ? title.trim() : "Video";
+        String clean = (title != null && !title.trim().isEmpty()) ? title.trim() : "Video";
+        this.originalTitle = clean;
+        this.title = clean;
         this.folder = (folder != null && !folder.trim().isEmpty()) ? folder.trim() : "Videos";
         this.path = path != null ? path : "";
         this.contentUri = contentUri;

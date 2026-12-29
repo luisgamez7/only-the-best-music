@@ -115,8 +115,10 @@ else
   TMP_DIR="$(mktemp -d /tmp/otbm_val_XXXXXX)"
   trap 'rm -rf "$TMP_DIR"' EXIT
   cat <<'EOF' > "$TMP_DIR/OtbmValidatorTest.java"
+import com.otbm.music.AudioConverter;
 import com.otbm.music.LyricsParser;
 import com.otbm.music.ParametricEqHelper;
+import com.otbm.music.SafeVaultManager;
 import com.otbm.music.TitleTranslator;
 import java.util.List;
 
@@ -167,6 +169,20 @@ public class OtbmValidatorTest {
         String baked = LyricsParser.toLrcText(lr, 1000L);
         check("LyricsParser offset bake (+1000ms advances earlier)", baked.contains("[00:04.00]") && baked.contains("<00:04.50>") && baked.contains("[00:09.25]"), "bake=" + baked);
 
+        // --- SafeVaultManager (v4.1) ---
+        String salt1 = SafeVaultManager.generateSaltHex();
+        String salt2 = SafeVaultManager.generateSaltHex();
+        String hash1 = SafeVaultManager.hashPin("4829", salt1);
+        check("SafeVault random salts differ", !salt1.equals(salt2) && salt1.length() == 32, "salt=" + salt1);
+        check("SafeVault PIN hash matches correct PIN", SafeVaultManager.verifyPinHash("4829", salt1, hash1), "verify failed");
+        check("SafeVault PIN hash rejects wrong PIN", !SafeVaultManager.verifyPinHash("0000", salt1, hash1), "false accept");
+        check("SafeVault PIN hash depends on salt", !hash1.equals(SafeVaultManager.hashPin("4829", salt2)), "salt ignored");
+
+        // --- AudioConverter (v4.1) ---
+        String cleanName = AudioConverter.sanitizeBaseName("Song: Best / Hit * 2026?");
+        check("AudioConverter sanitizes illegal chars", !cleanName.contains(":") && !cleanName.contains("/") && !cleanName.contains("*") && !cleanName.contains("?"), "got=" + cleanName);
+        check("AudioConverter handles blank name", "audio".equals(AudioConverter.sanitizeBaseName("   ")), "blank");
+
         if (fail > 0) {
             System.out.println("UNIT SUMMARY: " + pass + " passed, " + fail + " failed");
             System.exit(1);
@@ -176,7 +192,9 @@ public class OtbmValidatorTest {
 }
 EOF
   if javac -sourcepath src -cp "$ANDROID_JAR" -d "$TMP_DIR" \
+      src/com/otbm/music/AudioConverter.java \
       src/com/otbm/music/ParametricEqHelper.java \
+      src/com/otbm/music/SafeVaultManager.java \
       src/com/otbm/music/TitleTranslator.java \
       src/com/otbm/music/LyricsParser.java \
       "$TMP_DIR/OtbmValidatorTest.java" >/dev/null 2>"$TMP_DIR/javac.err"; then
