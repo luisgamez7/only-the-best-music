@@ -135,11 +135,14 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     private VideoItem pendingVaultVideo;
     private boolean vaultUnlockedSession = false;
 
-    // v4.1: Memoria exacta de desplazamiento y cursor al siguiente elemento al renombrar/ver/borrar
+    // v4.1 / v4.2: Memoria exacta de desplazamiento y cursor al siguiente elemento al renombrar/ver/borrar
     private long pendingScrollSongId = -1L;
+    private int pendingScrollSongOffsetPx = -1;
     private long flashSongId = -1L;
     private int savedSongFirstPos = -1;
     private int savedSongTopOffset = 0;
+    private int savedMarkedFirstPos = -1;
+    private int savedMarkedTopOffset = 0;
     private long pendingScrollVideoId = -1L;
     private long flashVideoId = -1L;
     private int savedVideoScrollY = 0;
@@ -1223,6 +1226,10 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setBackgroundColor(cBg);
+        // v4.2: Evitar que el buscador superior robe el foco y devuelva la lista al principio
+        page.setFocusable(true);
+        page.setFocusableInTouchMode(true);
+        page.setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS);
 
         // Encabezado + Barra de búsqueda estilo Google Files
         LinearLayout topBar = new LinearLayout(this);
@@ -1329,7 +1336,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         titleWrap.addView(appTitle);
 
         TextView verBadge = new TextView(this);
-        verBadge.setText("v4.1");
+        verBadge.setText("v4.2");
         verBadge.setTextSize(10);
         verBadge.setTypeface(null, Typeface.BOLD);
         verBadge.setTextColor(cGreen);
@@ -1748,7 +1755,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         page.addView(activeListView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // v4.1: Posicionar cursor exactamente en la canción siguiente (o restaurar scroll)
+        // v4.2: Posicionar cursor exactamente en la canción siguiente (múltiples pasadas post-teclado/layout)
         if (pendingScrollSongId >= 0 && currentSongList != null && !currentSongList.isEmpty()) {
             int targetIdx = -1;
             for (int i = 0; i < currentSongList.size(); i++) {
@@ -1758,34 +1765,22 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 }
             }
             if (targetIdx >= 0) {
-                final int scrollIdx = targetIdx;
-                final int offset = savedSongFirstPos >= 0 ? Math.max(0, savedSongTopOffset) : dp(8);
+                final int desiredOffset = (pendingScrollSongOffsetPx >= 0)
+                        ? pendingScrollSongOffsetPx
+                        : dp(64);
                 flashSongId = pendingScrollSongId;
-                activeListView.post(new Runnable() {
-                    @Override public void run() {
-                        if (activeListView != null && scrollIdx < activeListView.getCount()) {
-                            activeListView.setSelectionFromTop(scrollIdx, offset);
-                        }
-                    }
-                });
+                scheduleScrollListToPosition(activeListView, targetIdx, desiredOffset);
                 uiHandler.postDelayed(new Runnable() {
                     @Override public void run() {
                         flashSongId = -1L;
                         if (activeAdapter != null) activeAdapter.notifyDataSetChanged();
                     }
-                }, 2600);
+                }, 3200);
             }
             pendingScrollSongId = -1L;
+            pendingScrollSongOffsetPx = -1;
         } else if (savedSongFirstPos > 0 || savedSongTopOffset != 0) {
-            final int restorePos = savedSongFirstPos;
-            final int restoreOff = savedSongTopOffset;
-            activeListView.post(new Runnable() {
-                @Override public void run() {
-                    if (activeListView != null && restorePos >= 0 && restorePos < activeListView.getCount()) {
-                        activeListView.setSelectionFromTop(restorePos, restoreOff);
-                    }
-                }
-            });
+            scheduleScrollListToPosition(activeListView, savedSongFirstPos, savedSongTopOffset);
         }
 
         // Búsqueda instantánea completa (título, original, artista, álbum, género y carpeta)
@@ -1809,6 +1804,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         });
 
         contentFrame.addView(page);
+        page.requestFocus();
     }
 
     private void addExploreModeChip(LinearLayout row, String label, final int mode, boolean addGap) {
@@ -1945,6 +1941,11 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
 
     // ---- PANTALLA 2: MARCADAS (tu lista estilo VLC / Windows Media Player) ----
     private void renderMarkedTab() {
+        if (activeListView != null) {
+            savedMarkedFirstPos = activeListView.getFirstVisiblePosition();
+            View fc = activeListView.getChildAt(0);
+            savedMarkedTopOffset = (fc != null) ? fc.getTop() : 0;
+        }
         contentFrame.removeAllViews();
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
@@ -2155,6 +2156,32 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         page.addView(emptyTextView);
         page.addView(activeListView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        List<Song> shownList = showQueueInMarkedTab ? activeQueue : markedSongs;
+        if (pendingScrollSongId >= 0 && !shownList.isEmpty()) {
+            int targetIdx = -1;
+            for (int i = 0; i < shownList.size(); i++) {
+                if (shownList.get(i).id == pendingScrollSongId) {
+                    targetIdx = i;
+                    break;
+                }
+            }
+            if (targetIdx >= 0) {
+                final int desiredOffset = (pendingScrollSongOffsetPx >= 0) ? pendingScrollSongOffsetPx : dp(64);
+                flashSongId = pendingScrollSongId;
+                scheduleScrollListToPosition(activeListView, targetIdx, desiredOffset);
+                uiHandler.postDelayed(new Runnable() {
+                    @Override public void run() {
+                        flashSongId = -1L;
+                        if (activeAdapter != null) activeAdapter.notifyDataSetChanged();
+                    }
+                }, 3200);
+            }
+            pendingScrollSongId = -1L;
+            pendingScrollSongOffsetPx = -1;
+        } else if (savedMarkedFirstPos > 0 || savedMarkedTopOffset != 0) {
+            scheduleScrollListToPosition(activeListView, savedMarkedFirstPos, savedMarkedTopOffset);
+        }
 
         contentFrame.addView(page);
     }
@@ -4839,8 +4866,9 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                     Toast.makeText(MainActivity.this, "Escribe un nombre o toca Restaurar original", Toast.LENGTH_SHORT).show();
                     return;
                 }
-                applySongRename(song, typed);
+                hideKeyboard(input);
                 dlg.dismiss();
+                applySongRename(song, typed);
             }
         });
         btnRow.addView(saveBtn, sLp);
@@ -4860,8 +4888,9 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             restoreBtn.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    applySongRename(song, null);
+                    hideKeyboard(input);
                     dlg.dismiss();
+                    applySongRename(song, null);
                 }
             });
             box.addView(restoreBtn, rsLp);
@@ -4880,9 +4909,17 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     }
 
     private void applySongRename(Song target, String newTitle) {
-        // v4.1: Recordar la canción inmediatamente debajo ANTES de reordenar la lista
-        List<Song> visibleList = (activeTab == TAB_MARKED) ? getMarkedSongs() : getDisplayedExploreSongs();
-        pendingScrollSongId = findNextSongId(visibleList, target.id);
+        // v4.2: Capturar la canción inmediatamente debajo y su altura exacta en pantalla desde el adaptador visible
+        final boolean canUpdateInPlace = (activeListView != null && activeAdapter instanceof SongAdapter);
+        List<Song> visibleList = canUpdateInPlace
+                ? new ArrayList<>(((SongAdapter) activeAdapter).items)
+                : ((activeTab == TAB_MARKED) ? getMarkedSongs() : getDisplayedExploreSongs());
+        long nextSongId = findNextSongId(visibleList, target.id);
+        int rowTopPx = findVisibleRowTopPx(activeListView, visibleList, target.id);
+        if (rowTopPx < 0) rowTopPx = dp(72);
+
+        pendingScrollSongId = nextSongId;
+        pendingScrollSongOffsetPx = rowTopPx;
 
         boolean restore = (newTitle == null || newTitle.trim().isEmpty()
                 || newTitle.trim().equals(target.originalTitle));
@@ -4921,8 +4958,42 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
 
         updateMiniPlayer();
         updatePlayerDialogContent();
-        refreshCurrentView();
-        Toast.makeText(this, restore ? "Nombre original restaurado" : "Nombre guardado ✓", Toast.LENGTH_SHORT).show();
+
+        if (canUpdateInPlace) {
+            // v4.2: Actualizar la MISMA lista sin destruir el ListView ni disparar robo de foco del buscador
+            List<Song> refreshedList = (activeTab == TAB_MARKED) ? getMarkedSongs() : getDisplayedExploreSongs();
+            ((SongAdapter) activeAdapter).replaceItems(refreshedList);
+            int targetIdx = -1;
+            if (nextSongId >= 0) {
+                for (int i = 0; i < refreshedList.size(); i++) {
+                    if (refreshedList.get(i).id == nextSongId) {
+                        targetIdx = i;
+                        break;
+                    }
+                }
+            }
+            if (targetIdx >= 0) {
+                flashSongId = nextSongId;
+                activeAdapter.notifyDataSetChanged();
+                scheduleScrollListToPosition(activeListView, targetIdx, rowTopPx);
+                final long flashCopy = nextSongId;
+                uiHandler.postDelayed(new Runnable() {
+                    @Override public void run() {
+                        if (flashSongId == flashCopy) {
+                            flashSongId = -1L;
+                            if (activeAdapter != null) activeAdapter.notifyDataSetChanged();
+                        }
+                    }
+                }, 3200);
+            } else {
+                activeAdapter.notifyDataSetChanged();
+            }
+            pendingScrollSongId = -1L;
+            pendingScrollSongOffsetPx = -1;
+        } else {
+            refreshCurrentView();
+        }
+        Toast.makeText(this, restore ? "Nombre original restaurado" : "Nombre guardado ✓ (siguiente marcada)", Toast.LENGTH_SHORT).show();
     }
 
     // ---- Menú de opciones estilo Google Files (⋮) para cada canción ----
@@ -7293,34 +7364,42 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         }
         sv.addView(col);
 
-        // v4.1: Restaurar posición exacta o posicionar cursor en el video inmediatamente debajo
+        // v4.2: Restaurar posición exacta o posicionar cursor en el video de abajo (múltiples pasadas post-teclado)
         final long targetVid = pendingScrollVideoId;
         final int restoreY = savedVideoScrollY;
         pendingScrollVideoId = -1L;
         if (targetVid >= 0 && rowViewsById.containsKey(targetVid)) {
             final View targetRow = rowViewsById.get(targetVid);
             flashVideoId = targetVid;
-            sv.post(new Runnable() {
+            final Runnable applyVidScroll = new Runnable() {
                 @Override public void run() {
-                    int y = Math.max(0, targetRow.getTop() - dp(12));
+                    if (isFinishing() || activeVideoScrollView != sv) return;
+                    int y = Math.max(0, targetRow.getTop() - dp(72));
                     sv.scrollTo(0, y);
-                    targetRow.setBackground(roundRect(cGreenSoft, 14, cGreen, dp(1.8f)));
+                    targetRow.setBackground(roundRect(cPrimarySoft, 14, cPrimary, dp(2f)));
                 }
-            });
+            };
+            sv.post(applyVidScroll);
+            uiHandler.postDelayed(applyVidScroll, 120);
+            uiHandler.postDelayed(applyVidScroll, 320);
             uiHandler.postDelayed(new Runnable() {
                 @Override public void run() {
-                    flashVideoId = -1L;
+                    if (flashVideoId == targetVid) flashVideoId = -1L;
                     if (activeVideoScrollView == sv) {
                         targetRow.setBackground(roundRect(cSurfaceAlt, 14, cBorder, Math.max(1, dp(0.5f))));
                     }
                 }
-            }, 2600);
+            }, 3200);
         } else if (restoreY > 0) {
-            sv.post(new Runnable() {
+            final Runnable applyY = new Runnable() {
                 @Override public void run() {
+                    if (isFinishing() || activeVideoScrollView != sv) return;
                     sv.scrollTo(0, restoreY);
                 }
-            });
+            };
+            sv.post(applyY);
+            uiHandler.postDelayed(applyY, 120);
+            uiHandler.postDelayed(applyY, 320);
         }
         return sv;
     }
@@ -7501,7 +7580,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 updatePlayerDialogContent();
             }
         }));
-        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v4.1)", cText, new View.OnClickListener() {
+        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v4.2)", cText, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 dlg.dismiss();
                 showAboutChangelogDialog();
@@ -7687,7 +7766,11 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     }
 
     private void showAboutChangelogDialog() {
-        String log = "v4.1 — Scroll Inteligente, Videos Pro, Convertidor y Carpeta Segura\n"
+        String log = "v4.2 — Corrección definitiva del salto al inicio al renombrar\n"
+                + "• Renombrar canciones ya NO destruye ni reconstruye la lista: actualiza la misma vista en el sitio (SongAdapter.replaceItems) y evita que el buscador superior robe el foco.\n"
+                + "• Cierra el teclado y el diálogo ANTES de desplazar, y re-aplica la posición en múltiples pasadas (inmediata, post, 120 ms y 320 ms) tras el ajuste del teclado (adjustResize).\n"
+                + "• Captura el ID y la altura exacta en píxeles de la canción inmediatamente debajo desde las filas reales en pantalla, incluyendo ahora también la pestaña Marcadas y Videos.\n\n"
+                + "v4.1 — Scroll Inteligente, Videos Pro, Convertidor y Carpeta Segura\n"
                 + "• Cursor y scroll exacto: al renombrar, borrar, proteger o volver de un video, la lista NO regresa arriba; se queda abajo y apunta justo a la canción o video inmediatamente debajo (con resalte breve).\n"
                 + "• Videos mejorados: miniaturas reales con esquinas redondeadas y duración al lado de cada nombre, opción «Renombrar video» (orden natural 01, 02, 10) y «Eliminar definitivamente» (además de Papelera 30 días).\n"
                 + "• Convertidor de audio offline (0 MB extra): convierte canciones a M4A (AAC 128/192/256/320 kbps) o WAV (PCM sin pérdida) en Music/OTBM_Convertidas/ con barra de progreso y cancelar.\n"
@@ -9586,7 +9669,46 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         }
     }
 
-    // ---- v4.1: Scroll inteligente, Videos (renombrar/borrar definitivo/miniaturas), Convertidor y Carpeta Segura ----
+    // ---- v4.1 / v4.2: Scroll inteligente, Videos (renombrar/borrar definitivo/miniaturas), Convertidor y Carpeta Segura ----
+    private void hideKeyboard(View v) {
+        try {
+            android.view.inputmethod.InputMethodManager imm =
+                    (android.view.inputmethod.InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null && v != null) {
+                imm.hideSoftInputFromWindow(v.getWindowToken(), 0);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private int findVisibleRowTopPx(ListView lv, List<Song> list, long targetId) {
+        if (lv == null || list == null || list.isEmpty()) return -1;
+        int first = lv.getFirstVisiblePosition();
+        for (int i = 0; i < lv.getChildCount(); i++) {
+            int pos = first + i;
+            if (pos >= 0 && pos < list.size() && list.get(pos).id == targetId) {
+                View child = lv.getChildAt(i);
+                if (child != null) return Math.max(0, child.getTop());
+            }
+        }
+        return -1;
+    }
+
+    private void scheduleScrollListToPosition(final ListView lv, final int pos, final int topPx) {
+        if (lv == null || pos < 0) return;
+        final Runnable apply = new Runnable() {
+            @Override public void run() {
+                if (isFinishing() || activeListView != lv) return;
+                if (pos < lv.getCount()) {
+                    lv.setSelectionFromTop(pos, topPx);
+                }
+            }
+        };
+        apply.run();
+        lv.post(apply);
+        uiHandler.postDelayed(apply, 120);
+        uiHandler.postDelayed(apply, 320);
+    }
+
     private long findNextSongId(List<Song> list, long targetId) {
         if (list == null || list.size() <= 1) return -1L;
         for (int i = 0; i < list.size(); i++) {
@@ -9689,8 +9811,9 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                     Toast.makeText(MainActivity.this, "Escribe un nombre o toca Restaurar original", Toast.LENGTH_SHORT).show();
                     return;
                 }
-                applyVideoRename(vItem, typed);
+                hideKeyboard(input);
                 dlg.dismiss();
+                applyVideoRename(vItem, typed);
             }
         });
         btnRow.addView(saveBtn, sLp);
@@ -9706,8 +9829,9 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             restoreBtn.setPadding(dp(10), dp(10), dp(10), dp(6));
             restoreBtn.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
-                    applyVideoRename(vItem, null);
+                    hideKeyboard(input);
                     dlg.dismiss();
+                    applyVideoRename(vItem, null);
                 }
             });
             box.addView(restoreBtn);
@@ -14604,12 +14728,16 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
 
     // ---- Adaptador de Canciones con carátula, formato, reanudación y casilla ✓ ----
     private class SongAdapter extends BaseAdapter {
-        private final List<Song> items;
+        private List<Song> items;
         private final boolean markedTabMode;
 
         SongAdapter(List<Song> items, boolean markedTabMode) {
-            this.items = items;
+            this.items = new ArrayList<>(items != null ? items : new ArrayList<Song>());
             this.markedTabMode = markedTabMode;
+        }
+
+        void replaceItems(List<Song> newItems) {
+            this.items = new ArrayList<>(newItems != null ? newItems : new ArrayList<Song>());
         }
 
         @Override public int getCount() { return items.size(); }
