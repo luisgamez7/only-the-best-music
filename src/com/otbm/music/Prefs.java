@@ -535,6 +535,59 @@ public class Prefs {
         sp.edit().putInt("lyrics_font_size_sp", clamped).apply();
     }
 
+    // ---- v4.7: Ocultar tiempos, color de letras y colores de dueto (Hombre / Mujer / Juntos) ----
+    public boolean isShowLyricsTimestamps() {
+        return sp.getBoolean("lyrics_show_timestamps", false);
+    }
+
+    public void setShowLyricsTimestamps(boolean show) {
+        sp.edit().putBoolean("lyrics_show_timestamps", show).apply();
+    }
+
+    /** 0 = color automático del tema. */
+    public int getLyricsActiveColor() {
+        return sp.getInt("lyrics_active_color", 0);
+    }
+
+    public void setLyricsActiveColor(int color) {
+        sp.edit().putInt("lyrics_active_color", color).apply();
+    }
+
+    /** 0 = usa color global. */
+    public int getLyricsSongActiveColor(long songId) {
+        return sp.getInt("lyrics_song_color_" + songId, 0);
+    }
+
+    public void setLyricsSongActiveColor(long songId, int color) {
+        String key = "lyrics_song_color_" + songId;
+        if (color == 0) sp.edit().remove(key).apply();
+        else sp.edit().putInt(key, color).apply();
+    }
+
+    public int getDuetMaleColor() {
+        return sp.getInt("lyrics_duet_male_color", LyricsVoiceHelper.DEFAULT_MALE_COLOR);
+    }
+
+    public void setDuetMaleColor(int color) {
+        sp.edit().putInt("lyrics_duet_male_color", color).apply();
+    }
+
+    public int getDuetFemaleColor() {
+        return sp.getInt("lyrics_duet_female_color", LyricsVoiceHelper.DEFAULT_FEMALE_COLOR);
+    }
+
+    public void setDuetFemaleColor(int color) {
+        sp.edit().putInt("lyrics_duet_female_color", color).apply();
+    }
+
+    public int getDuetBothColor() {
+        return sp.getInt("lyrics_duet_both_color", LyricsVoiceHelper.DEFAULT_BOTH_COLOR);
+    }
+
+    public void setDuetBothColor(int color) {
+        sp.edit().putInt("lyrics_duet_both_color", color).apply();
+    }
+
     // ---- Traductor opcional de títulos EN → ES y subtítulos de video (v3.8) ----
     public boolean isTitleTranslatorEnabled() {
         return sp.getBoolean("title_translator_enabled", true);

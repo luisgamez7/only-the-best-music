@@ -37,10 +37,22 @@ public final class LyricsNoteHelper {
         return out;
     }
 
+    public static String stripTimestampsOnly(String body) {
+        if (body == null || body.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        String[] lines = body.replace("\r\n", "\n").replace('\r', '\n').split("\n");
+        for (int i = 0; i < lines.length; i++) {
+            String stripped = LRC_TAG_PAT.matcher(lines[i]).replaceAll("").trim();
+            sb.append(LyricsVoiceHelper.stripVoiceTag(stripped));
+            if (i < lines.length - 1) sb.append('\n');
+        }
+        return sb.toString();
+    }
+
     public static String extractPreviewLine(String body) {
         if (body == null || body.isEmpty()) return "Nota vacía";
         for (String raw : body.replace("\r\n", "\n").replace('\r', '\n').split("\n")) {
-            String stripped = LRC_TAG_PAT.matcher(raw).replaceAll("").trim();
+            String stripped = LyricsVoiceHelper.stripVoiceTag(LRC_TAG_PAT.matcher(raw).replaceAll("").trim());
             if (!stripped.isEmpty()) {
                 return stripped.length() > 54 ? stripped.substring(0, 51) + "…" : stripped;
             }

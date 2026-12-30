@@ -118,6 +118,7 @@ else
 import com.otbm.music.AudioConverter;
 import com.otbm.music.LyricsNoteHelper;
 import com.otbm.music.LyricsParser;
+import com.otbm.music.LyricsVoiceHelper;
 import com.otbm.music.ParametricEqHelper;
 import com.otbm.music.SafeVaultManager;
 import com.otbm.music.SearchHelper;
@@ -213,6 +214,24 @@ public class OtbmValidatorTest {
         List<String> cl = LyricsNoteHelper.extractCleanLinesForSync(noteBody);
         check("LyricsNote strips timestamps for re-sync", cl.size() == 2 && "Primer verso".equals(cl.get(0)), "clean");
         check("LyricsNote preview line", "Primer verso".equals(LyricsNoteHelper.extractPreviewLine(noteBody)), "preview");
+        String duetNote = "[00:02.00]{H}Hola amor\n[00:05.00]{M}Hola vida\n[00:08.00]{D}Juntos hoy";
+        check("LyricsNote stripTimestampsOnly hides times & tags", "Hola amor\nHola vida\nJuntos hoy".equals(LyricsNoteHelper.stripTimestampsOnly(duetNote)), "strip");
+        check("LyricsNote preview strips voice tag", "Hola amor".equals(LyricsNoteHelper.extractPreviewLine(duetNote)), "duet preview");
+
+        // --- LyricsVoiceHelper (v4.7) ---
+        check("Voice parse {H}/{M}/{D}", LyricsVoiceHelper.parseVoice("{H}Hola") == LyricsVoiceHelper.VOICE_MALE
+                && LyricsVoiceHelper.parseVoice("{M}Hola") == LyricsVoiceHelper.VOICE_FEMALE
+                && LyricsVoiceHelper.parseVoice("{D}Hola") == LyricsVoiceHelper.VOICE_BOTH, "parse braces");
+        check("Voice parse legacy v1:/v2:/v3:", LyricsVoiceHelper.parseVoice("v1: Hey") == LyricsVoiceHelper.VOICE_MALE
+                && LyricsVoiceHelper.parseVoice("v2: Hey") == LyricsVoiceHelper.VOICE_FEMALE
+                && LyricsVoiceHelper.parseVoice("v3: Hey") == LyricsVoiceHelper.VOICE_BOTH, "parse v:");
+        check("Voice parse plain is NONE", LyricsVoiceHelper.parseVoice("Solo verso") == LyricsVoiceHelper.VOICE_NONE, "plain");
+        check("Voice stripVoiceTag", "Te amo".equals(LyricsVoiceHelper.stripVoiceTag("{M} Te amo"))
+                && "Te amo".equals(LyricsVoiceHelper.stripVoiceTag("v1: Te amo")), "strip tag");
+        check("Voice applyVoiceTag roundtrip", "{H}Te amo".equals(LyricsVoiceHelper.applyVoiceTag("{M}Te amo", LyricsVoiceHelper.VOICE_MALE))
+                && "Te amo".equals(LyricsVoiceHelper.applyVoiceTag("{D}Te amo", LyricsVoiceHelper.VOICE_NONE)), "apply");
+        String exportedClean = LyricsVoiceHelper.stripAllVoiceTagsForExport("[00:01.00]{H}Hola\n[00:04.00]{M}Que tal\n[00:07.00]{D}Bien");
+        check("Voice stripAllVoiceTagsForExport", "[00:01.00]Hola\n[00:04.00]Que tal\n[00:07.00]Bien".equals(exportedClean), "export=" + exportedClean);
 
         if (fail > 0) {
             System.out.println("UNIT SUMMARY: " + pass + " passed, " + fail + " failed");
@@ -225,6 +244,7 @@ EOF
   if javac -sourcepath src -cp "$ANDROID_JAR" -d "$TMP_DIR" \
       src/com/otbm/music/AudioConverter.java \
       src/com/otbm/music/LyricsNoteHelper.java \
+      src/com/otbm/music/LyricsVoiceHelper.java \
       src/com/otbm/music/ParametricEqHelper.java \
       src/com/otbm/music/SafeVaultManager.java \
       src/com/otbm/music/SearchHelper.java \
