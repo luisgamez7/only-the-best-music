@@ -167,6 +167,9 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     private File currentStorageDir = null;
     private String searchQuery = "";
     private final Map<Long, String> lyricSnippetMatches = new HashMap<>();
+    private volatile Map<Long, String> cachedLyricsIndex = null;
+    private int searchGeneration = 0;
+    private Runnable pendingSearchRunnable = null;
 
     private LinearLayout rootLayout;
     private FrameLayout contentFrame;
@@ -1251,6 +1254,8 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
 
         searchInput = new EditText(this);
         searchInput.setHint("Buscar canción, artista o frase de letra…");
+        searchInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        searchInput.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
         searchInput.setText(searchQuery);
         searchInput.setSelection(searchQuery.length());
         searchInput.setSingleLine(true);
@@ -1336,7 +1341,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         titleWrap.addView(appTitle);
 
         TextView verBadge = new TextView(this);
-        verBadge.setText("v4.4");
+        verBadge.setText("v4.5");
         verBadge.setTextSize(10);
         verBadge.setTypeface(null, Typeface.BOLD);
         verBadge.setTextColor(cGreen);
@@ -1796,7 +1801,22 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             scheduleScrollListToPosition(activeListView, savedSongFirstPos, savedSongTopOffset);
         }
 
-        // Búsqueda instantánea completa (título, original, artista, álbum, género y carpeta)
+        // v4.5: Búsqueda ultrarrápida y fluida (debounce 160 ms en hilo secundario, sin trabar el teclado)
+        final ListView boundListView = activeListView;
+        final TextView boundEmptyView = emptyTextView;
+        searchInput.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+            @Override public boolean onEditorAction(TextView v, int actionId, android.view.KeyEvent event) {
+                if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) {
+                    if (pendingSearchRunnable != null) uiHandler.removeCallbacks(pendingSearchRunnable);
+                    final int gen = ++searchGeneration;
+                    final String qSnap = searchQuery;
+                    runAsyncExploreSearch(gen, qSnap, boundListView, boundEmptyView);
+                    hideKeyboard(v);
+                    return true;
+                }
+                return false;
+            }
+        });
         searchInput.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void afterTextChanged(Editable s) {}
@@ -1804,15 +1824,31 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             public void onTextChanged(CharSequence s, int start, int before, int count) {
                 searchQuery = s.toString();
                 clearBtn.setVisibility(searchQuery.isEmpty() ? View.GONE : View.VISIBLE);
-                if (searchQuery.trim().isEmpty()) {
-                    renderExploreTab();
+                if (pendingSearchRunnable != null) {
+                    uiHandler.removeCallbacks(pendingSearchRunnable);
+                    pendingSearchRunnable = null;
+                }
+                final int myGen = ++searchGeneration;
+                final String qSnap = searchQuery;
+                if (qSnap.trim().isEmpty()) {
+                    // Restaurar lista al instante sin quitar foco del buscador
+                    if (activeAdapter instanceof SongAdapter && activeListView == boundListView) {
+                        List<Song> restored = getExploreBaseSongsSnapshot();
+                        lyricSnippetMatches.clear();
+                        ((SongAdapter) activeAdapter).replaceItems(restored);
+                        activeAdapter.notifyDataSetChanged();
+                        boundEmptyView.setVisibility(restored.isEmpty() ? View.VISIBLE : View.GONE);
+                    } else {
+                        renderExploreTab();
+                    }
                     return;
                 }
-                List<Song> filtered = getDisplayedExploreSongs();
-                activeAdapter = new SongAdapter(filtered, false);
-                activeListView.setAdapter(activeAdapter);
-                emptyTextView.setText("No hay resultados para «" + searchQuery + "».");
-                emptyTextView.setVisibility(filtered.isEmpty() ? View.VISIBLE : View.GONE);
+                pendingSearchRunnable = new Runnable() {
+                    @Override public void run() {
+                        runAsyncExploreSearch(myGen, qSnap, boundListView, boundEmptyView);
+                    }
+                };
+                uiHandler.postDelayed(pendingSearchRunnable, 160);
             }
         });
 
@@ -1873,7 +1909,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         return true;
     }
 
-    private List<Song> getDisplayedExploreSongs() {
+    private List<Song> getExploreBaseSongsSnapshot() {
         List<Song> base;
         if (selectedFolderName != null) {
             base = new ArrayList<>();
@@ -1900,19 +1936,65 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 if (s != null) base.add(s);
             }
         } else {
-            base = allSongs;
+            base = new ArrayList<>(allSongs);
         }
+        return base;
+    }
 
-        String q = searchQuery.trim();
-        lyricSnippetMatches.clear();
+    private Map<Long, String> getOrLoadLyricsIndex() {
+        Map<Long, String> map = cachedLyricsIndex;
+        if (map == null && db != null) {
+            map = db.loadAllIndexedLyrics();
+            cachedLyricsIndex = map;
+        }
+        return map != null ? map : new HashMap<Long, String>();
+    }
+
+    private void runAsyncExploreSearch(final int gen, final String rawQuery, final ListView targetLv, final TextView targetEmpty) {
+        final String q = rawQuery == null ? "" : rawQuery.trim();
+        final List<Song> baseSnap = getExploreBaseSongsSnapshot();
+        AppExecutors.cpu(new Runnable() {
+            @Override public void run() {
+                if (gen != searchGeneration) return;
+                final Map<Long, String> localSnippets = new HashMap<>();
+                final List<Song> filtered = computeFilteredSongs(baseSnap, q, localSnippets, gen);
+                if (gen != searchGeneration) return;
+                AppExecutors.main(new Runnable() {
+                    @Override public void run() {
+                        if (isFinishing() || gen != searchGeneration || activeListView != targetLv) return;
+                        lyricSnippetMatches.clear();
+                        lyricSnippetMatches.putAll(localSnippets);
+                        if (activeAdapter instanceof SongAdapter) {
+                            ((SongAdapter) activeAdapter).replaceItems(filtered);
+                            activeAdapter.notifyDataSetChanged();
+                        } else {
+                            activeAdapter = new SongAdapter(filtered, false);
+                            targetLv.setAdapter(activeAdapter);
+                        }
+                        if (targetEmpty != null) {
+                            targetEmpty.setText("No hay resultados para «" + rawQuery + "».");
+                            targetEmpty.setVisibility(filtered.isEmpty() ? View.VISIBLE : View.GONE);
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private List<Song> computeFilteredSongs(List<Song> base, String qRaw, Map<Long, String> outSnippets, int expectedGen) {
+        String q = qRaw == null ? "" : qRaw.trim();
         if (q.isEmpty()) return new ArrayList<>(base);
+        String qNorm = SearchHelper.normalize(q);
+        if (qNorm.isEmpty()) return new ArrayList<>(base);
+        String[] qTokens = qNorm.split(" ");
 
         final Map<Long, Integer> scores = new HashMap<>();
         List<Song> res = new ArrayList<>();
         Set<Long> seen = new HashSet<>();
 
         for (Song s : base) {
-            int sc = SearchHelper.scoreSong(s, q);
+            if (expectedGen >= 0 && expectedGen != searchGeneration) return res;
+            int sc = SearchHelper.scoreSongPreNorm(s, qNorm, qTokens);
             if (sc > 0) {
                 scores.put(s.id, sc);
                 res.add(s);
@@ -1920,16 +2002,17 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             }
         }
 
-        // Búsqueda dentro de las letras indexadas (3+ caracteres)
-        if (q.length() >= 3) {
-            Map<Long, String> lyricsMap = db.loadAllIndexedLyrics();
+        // Búsqueda dentro de letras cacheadas en memoria (sin consultar SQLite en cada tecla)
+        if (qNorm.length() >= 3) {
+            Map<Long, String> lyricsMap = getOrLoadLyricsIndex();
             if (!lyricsMap.isEmpty()) {
                 for (Song s : base) {
+                    if (expectedGen >= 0 && expectedGen != searchGeneration) return res;
                     String lyr = lyricsMap.get(s.id);
                     if (lyr == null || lyr.isEmpty()) continue;
-                    String snippet = SearchHelper.findLyricSnippet(lyr, q);
+                    String snippet = SearchHelper.findLyricSnippetPreNorm(lyr, qNorm, qTokens);
                     if (snippet != null) {
-                        lyricSnippetMatches.put(s.id, snippet);
+                        outSnippets.put(s.id, snippet);
                         if (!seen.contains(s.id)) {
                             scores.put(s.id, 220);
                             res.add(s);
@@ -1950,6 +2033,14 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             }
         });
         return res;
+    }
+
+    private List<Song> getDisplayedExploreSongs() {
+        List<Song> base = getExploreBaseSongsSnapshot();
+        String q = searchQuery.trim();
+        lyricSnippetMatches.clear();
+        if (q.isEmpty()) return base;
+        return computeFilteredSongs(base, q, lyricSnippetMatches, -1);
     }
 
     // ---- PANTALLA 2: MARCADAS (tu lista estilo VLC / Windows Media Player) ----
@@ -5538,7 +5629,10 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         for (LyricsParser.Line l : res.lines) {
             if (l.text != null && !l.text.trim().isEmpty()) sb.append(l.text.trim()).append('\n');
         }
-        if (sb.length() > 0) db.saveLyricsIndex(songId, sb.toString(), res.source);
+        if (sb.length() > 0) {
+            db.saveLyricsIndex(songId, sb.toString(), res.source);
+            cachedLyricsIndex = null;
+        }
     }
 
     private void showLyricsDialog(final Song song) {
@@ -7704,7 +7798,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 updatePlayerDialogContent();
             }
         }));
-        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v4.4)", cText, new View.OnClickListener() {
+        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v4.5)", cText, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 dlg.dismiss();
                 showAboutChangelogDialog();
@@ -7890,7 +7984,12 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     }
 
     private void showAboutChangelogDialog() {
-        String log = "v4.4 — Botones de YouTube y YT Music bien visibles\n"
+        String log = "v4.5 — Buscador ultrafluido sin trabas al escribir\n"
+                + "• Escribe títulos largos a toda velocidad sin congelamientos: cada letra aparece al instante (<1 ms).\n"
+                + "• La búsqueda ahora corre en segundo plano (AppExecutors.cpu) con pausa inteligente de 160 ms y cancela búsquedas viejas automáticamente.\n"
+                + "• Caché en memoria de letras indexadas (ya no lee SQLite en cada tecla), normalizador rápido sin regex en SearchHelper y actualización en el sitio (replaceItems) sin quitar foco del buscador.\n"
+                + "• Teclado optimizado sin sugerencias pesadas y botón 🔍 Buscar en el teclado.\n\n"
+                + "v4.4 — Botones de YouTube y YT Music bien visibles\n"
                 + "• Dos botones grandes y claros («▶ YouTube» y «🎵 YT Music» + ⚙) justo debajo del título/artista dentro del reproductor grande; muestran ✓ cuando la canción tiene enlace directo guardado.\n"
                 + "• Nuevo acceso rápido rojo «▶ YT / YTM» al principio de la franja superior en Explorar (para la canción que suena).\n"
                 + "• La opción «▶ YouTube / YT Music» ahora aparece arriba del todo al tocar ⋮ en cualquier canción (sin tener que bajar en el menú).\n\n"

@@ -119,6 +119,7 @@ import com.otbm.music.AudioConverter;
 import com.otbm.music.LyricsParser;
 import com.otbm.music.ParametricEqHelper;
 import com.otbm.music.SafeVaultManager;
+import com.otbm.music.SearchHelper;
 import com.otbm.music.TitleTranslator;
 import com.otbm.music.YouTubeLinkHelper;
 import java.util.List;
@@ -198,6 +199,11 @@ public class OtbmValidatorTest {
         List<YouTubeLinkHelper.Candidate> cands = YouTubeLinkHelper.parseSearchCandidatesFromHtml(sampleHtml, 200_000L);
         check("YT html parser picks closest duration first", cands.size() == 2 && "bbbbbbbbbbb".equals(cands.get(0).videoId), "count=" + cands.size());
 
+        // --- SearchHelper (v4.5) ---
+        check("SearchHelper fast normalize accents/symbols", "cancion nino 2026".equals(SearchHelper.normalize("  ¡Canción!! Niño - 2026  ")), "norm");
+        String snip = SearchHelper.findLyricSnippetPreNorm("Primera linea\nTu sonrisa me recuerda al mar\n", "sonrisa recuerda", new String[]{"sonrisa", "recuerda"});
+        check("SearchHelper lyric snippet pre-norm", snip != null && snip.contains("Tu sonrisa"), "snip=" + snip);
+
         if (fail > 0) {
             System.out.println("UNIT SUMMARY: " + pass + " passed, " + fail + " failed");
             System.exit(1);
@@ -210,6 +216,7 @@ EOF
       src/com/otbm/music/AudioConverter.java \
       src/com/otbm/music/ParametricEqHelper.java \
       src/com/otbm/music/SafeVaultManager.java \
+      src/com/otbm/music/SearchHelper.java \
       src/com/otbm/music/TitleTranslator.java \
       src/com/otbm/music/LyricsParser.java \
       src/com/otbm/music/YouTubeLinkHelper.java \

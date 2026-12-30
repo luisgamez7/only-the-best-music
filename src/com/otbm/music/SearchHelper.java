@@ -13,12 +13,65 @@ public class SearchHelper {
 
     public static String normalize(String raw) {
         if (raw == null || raw.isEmpty()) return "";
-        String n = Normalizer.normalize(raw, Normalizer.Form.NFD);
-        n = n.replaceAll("\\p{InCombiningDiacriticalMarks}+", "");
-        n = n.toLowerCase(Locale.ROOT);
-        n = n.replaceAll("[^a-z0-9\\s]", " ");
-        n = n.replaceAll("\\s+", " ").trim();
-        return n;
+        int len = raw.length();
+        StringBuilder sb = new StringBuilder(len);
+        boolean lastSpace = true;
+        for (int i = 0; i < len; i++) {
+            char c = raw.charAt(i);
+            // Ruta rápida ASCII
+            if (c >= 'a' && c <= 'z') {
+                sb.append(c);
+                lastSpace = false;
+            } else if (c >= 'A' && c <= 'Z') {
+                sb.append((char) (c + 32));
+                lastSpace = false;
+            } else if (c >= '0' && c <= '9') {
+                sb.append(c);
+                lastSpace = false;
+            } else if (c < 128) {
+                if (!lastSpace) {
+                    sb.append(' ');
+                    lastSpace = true;
+                }
+            } else {
+                char mapped = foldLatinAccent(c);
+                if (mapped != 0) {
+                    sb.append(mapped);
+                    lastSpace = false;
+                } else if (!lastSpace) {
+                    sb.append(' ');
+                    lastSpace = true;
+                }
+            }
+        }
+        int end = sb.length();
+        while (end > 0 && sb.charAt(end - 1) == ' ') end--;
+        return end == sb.length() ? sb.toString() : sb.substring(0, end);
+    }
+
+    private static char foldLatinAccent(char c) {
+        switch (c) {
+            case 'á': case 'à': case 'ä': case 'â': case 'ã': case 'å':
+            case 'Á': case 'À': case 'Ä': case 'Â': case 'Ã': case 'Å': return 'a';
+            case 'é': case 'è': case 'ë': case 'ê':
+            case 'É': case 'È': case 'Ë': case 'Ê': return 'e';
+            case 'í': case 'ì': case 'ï': case 'î':
+            case 'Í': case 'Ì': case 'Ï': case 'Î': return 'i';
+            case 'ó': case 'ò': case 'ö': case 'ô': case 'õ':
+            case 'Ó': case 'Ò': case 'Ö': case 'Ô': case 'Õ': return 'o';
+            case 'ú': case 'ù': case 'ü': case 'û':
+            case 'Ú': case 'Ù': case 'Ü': case 'Û': return 'u';
+            case 'ñ': case 'Ñ': return 'n';
+            case 'ç': case 'Ç': return 'c';
+            case 'ý': case 'ÿ': case 'Ý': return 'y';
+            default:
+                String n = Normalizer.normalize(String.valueOf(c), Normalizer.Form.NFD);
+                for (int j = 0; j < n.length(); j++) {
+                    char ch = Character.toLowerCase(n.charAt(j));
+                    if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')) return ch;
+                }
+                return 0;
+        }
     }
 
     /**
@@ -26,9 +79,14 @@ public class SearchHelper {
      * o 0 si no coincide. Mientras mayor el número, más relevante es el resultado.
      */
     public static int scoreSong(Song s, String rawQuery) {
-        if (s == null) return 0;
         String q = normalize(rawQuery);
         if (q.isEmpty()) return 1;
+        return scoreSongPreNorm(s, q, q.split(" "));
+    }
+
+    public static int scoreSongPreNorm(Song s, String q, String[] qTokens) {
+        if (s == null) return 0;
+        if (q == null || q.isEmpty()) return 1;
 
         String title = normalize(s.title);
         String orig = normalize(s.originalTitle);
@@ -47,7 +105,6 @@ public class SearchHelper {
         if (folder.contains(q)) return 350;
 
         // Búsqueda difusa palabra por palabra (tolera faltas de ortografía)
-        String[] qTokens = q.split(" ");
         String haystack = title + " " + orig + " " + artist + " " + album + " " + genre + " " + folder;
         String[] hTokens = haystack.split(" ");
 
@@ -94,44 +151,51 @@ public class SearchHelper {
      * (por ejemplo: "«...tu sonrisa me recuerda...»"), o null si no coincide.
      */
     public static String findLyricSnippet(String rawLyrics, String rawQuery) {
-        if (rawLyrics == null || rawLyrics.isEmpty()) return null;
         String q = normalize(rawQuery);
         if (q.length() < 3) return null;
+        return findLyricSnippetPreNorm(rawLyrics, q, q.split(" "));
+    }
 
-        String[] lines = rawLyrics.split("\\r?\\n");
-        String[] qTokens = q.split(" ");
-        for (String line : lines) {
-            String trimmed = line.trim();
-            if (trimmed.isEmpty()) continue;
-            String nl = normalize(trimmed);
-            if (nl.contains(q)) {
-                return trimSnippet(trimmed);
-            }
-            if (qTokens.length >= 2) {
-                int hits = 0;
-                for (String qt : qTokens) {
-                    if (qt.length() >= 2 && nl.contains(qt)) hits++;
-                }
-                if (hits == qTokens.length) {
-                    return trimSnippet(trimmed);
-                }
-            }
-        }
+    public static String findLyricSnippetPreNorm(String rawLyrics, String q, String[] qTokens) {
+        if (rawLyrics == null || rawLyrics.isEmpty() || q == null || q.length() < 3) return null;
 
-        // Búsqueda difusa de una palabra clave larga (5+ letras) en letras
-        if (qTokens.length == 1 && q.length() >= 5) {
-            for (String line : lines) {
-                String trimmed = line.trim();
-                if (trimmed.isEmpty()) continue;
-                String nl = normalize(trimmed);
-                for (String w : nl.split(" ")) {
-                    if (w.length() >= 4 && Math.abs(w.length() - q.length()) <= 1) {
-                        if (levenshtein(q, w, 1) <= 1) {
-                            return trimSnippet(trimmed);
+        int start = 0;
+        int totalLen = rawLyrics.length();
+        while (start < totalLen) {
+            int nlIdx = rawLyrics.indexOf('\n', start);
+            int end = nlIdx >= 0 ? nlIdx : totalLen;
+            int lineEnd = end;
+            if (lineEnd > start && rawLyrics.charAt(lineEnd - 1) == '\r') lineEnd--;
+            if (lineEnd > start) {
+                String line = rawLyrics.substring(start, lineEnd);
+                String nl = normalize(line);
+                if (!nl.isEmpty()) {
+                    if (nl.contains(q)) {
+                        return trimSnippet(line);
+                    }
+                    if (qTokens.length >= 2) {
+                        int hits = 0;
+                        for (String qt : qTokens) {
+                            if (qt.length() >= 2 && nl.contains(qt)) hits++;
+                        }
+                        if (hits == qTokens.length) {
+                            return trimSnippet(line);
+                        }
+                    } else if (q.length() >= 5 && nl.length() >= 4) {
+                        // Búsqueda difusa de una palabra clave larga (5+ letras) en letras
+                        String[] words = nl.split(" ");
+                        for (String w : words) {
+                            if (w.length() >= 4 && Math.abs(w.length() - q.length()) <= 1) {
+                                if (levenshtein(q, w, 1) <= 1) {
+                                    return trimSnippet(line);
+                                }
+                            }
                         }
                     }
                 }
             }
+            if (nlIdx < 0) break;
+            start = nlIdx + 1;
         }
         return null;
     }
