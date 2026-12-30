@@ -237,6 +237,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     private Dialog lyricsDialog;
     private LyricsParser.Result activeLyrics;
     private long activeLyricsSongId = -1;
+    private long activeSyncNoteId = -1L;
     private int activeLyricLineIdx = -1;
     private ScrollView lyricsScrollView;
     private List<TextView> lyricsLineViews = new ArrayList<>();
@@ -1341,7 +1342,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         titleWrap.addView(appTitle);
 
         TextView verBadge = new TextView(this);
-        verBadge.setText("v4.5");
+        verBadge.setText("v4.6");
         verBadge.setTextSize(10);
         verBadge.setTypeface(null, Typeface.BOLD);
         verBadge.setTextColor(cGreen);
@@ -1429,10 +1430,16 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         chipScroll.addView(modeRow);
         page.addView(chipScroll);
 
-        // v3.9 / v4.0 / v4.1 / v4.4: Accesos rápidos a la vista (sin esconder tus funciones estrella)
+        // v3.9 / v4.0 / v4.1 / v4.4 / v4.6: Accesos rápidos a la vista (sin esconder tus funciones estrella)
         LinearLayout quickRow = new LinearLayout(this);
         quickRow.setOrientation(LinearLayout.HORIZONTAL);
         quickRow.setPadding(dp(16), 0, dp(16), dp(8));
+
+        TextView qBloc = makeQuickActionPill("📓 Bloc", cPrimarySoft, cPrimary);
+        qBloc.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showLyricsNotepadDialog(); }
+        });
+        quickRow.addView(qBloc, makeQuickLp(dp(7)));
 
         TextView qYt = makeQuickActionPill("▶ YT / YTM", Color.parseColor("#B3261E"), Color.WHITE);
         qYt.setOnClickListener(new View.OnClickListener() {
@@ -6436,7 +6443,14 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                     manualLyricsCache.put(song.id, parsed);
                     rawLyricsTextCache.put(song.id, raw);
                     indexLyricsResult(song.id, parsed);
-                    Toast.makeText(MainActivity.this, "¡Letra sincronizada guardada! ✓", Toast.LENGTH_LONG).show();
+                    if (activeSyncNoteId > 0 && db != null) {
+                        LibraryDb.LyricNote ln = db.getLyricNote(activeSyncNoteId);
+                        if (ln != null) {
+                            db.saveLyricNote(ln.id, ln.title, ln.artist, raw, song.id);
+                        }
+                        activeSyncNoteId = -1L;
+                    }
+                    Toast.makeText(MainActivity.this, "¡Letra sincronizada guardada en la canción y en el Bloc! ✓", Toast.LENGTH_LONG).show();
                 }
                 dlg.dismiss();
                 showLyricsDialog(song);
@@ -6452,7 +6466,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         exitBtn.setTextColor(Color.parseColor("#9BA7B4"));
         exitBtn.setPadding(dp(8), dp(12), dp(8), dp(2));
         exitBtn.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { dlg.dismiss(); }
+            @Override public void onClick(View v) { activeSyncNoteId = -1L; dlg.dismiss(); }
         });
         root.addView(exitBtn);
 
@@ -7798,7 +7812,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 updatePlayerDialogContent();
             }
         }));
-        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v4.5)", cText, new View.OnClickListener() {
+        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v4.6)", cText, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 dlg.dismiss();
                 showAboutChangelogDialog();
@@ -7984,7 +7998,13 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     }
 
     private void showAboutChangelogDialog() {
-        String log = "v4.5 — Buscador ultrafluido sin trabas al escribir\n"
+        String log = "v4.6 — Bloc de notas de letras (autoguardado + sincronizar)\n"
+                + "• Nuevo acceso rápido «📓 Bloc» en Explorar y en ✨ Herramientas para guardar todas tus letras y borradores en un solo lugar (SQLite local, sin internet).\n"
+                + "• Autoguardado automático mientras escribes (700 ms) para no perder ni un verso si cierras la app o recibes una llamada.\n"
+                + "• Vincula cualquier nota a cualquier canción con buscador, reprodúcela desde el mismo editor y sincronízala tocando línea por línea («⏱ Sincronizar»); la letra sincronizada (.lrc) se guarda automáticamente en la canción y también de vuelta en tu nota.\n"
+                + "• Comparte cualquier nota o letra y la incluye en tu copia de seguridad automática (.json).\n"
+                + "• Mantiene intacto «✍ Pegar y sinc.» para que compares ambos y elijas tu favorito.\n\n"
+                + "v4.5 — Buscador ultrafluido sin trabas al escribir\n"
                 + "• Escribe títulos largos a toda velocidad sin congelamientos: cada letra aparece al instante (<1 ms).\n"
                 + "• La búsqueda ahora corre en segundo plano (AppExecutors.cpu) con pausa inteligente de 160 ms y cancela búsquedas viejas automáticamente.\n"
                 + "• Caché en memoria de letras indexadas (ya no lee SQLite en cada tecla), normalizador rápido sin regex en SearchHelper y actualización en el sitio (replaceItems) sin quitar foco del buscador.\n"
@@ -8314,6 +8334,9 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         LinearLayout menu = new LinearLayout(this);
         menu.setOrientation(LinearLayout.VERTICAL);
 
+        menu.addView(makeMenuRow("📓  Bloc de notas de letras (autoguardado + sincronizar)", cPrimary, new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); showLyricsNotepadDialog(); }
+        }));
         menu.addView(makeMenuRow("🔒  Carpeta Segura con clave (audios y videos)", Color.parseColor("#E37400"), new View.OnClickListener() {
             @Override public void onClick(View v) { dlg.dismiss(); openSafeVaultDialog(); }
         }));
@@ -9899,6 +9922,563 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             carMarkBtn.setBackground(roundRect(mk ? Color.parseColor("#1D3D2B") : Color.parseColor("#1E242C"),
                     26, mk ? Color.parseColor("#81C995") : Color.parseColor("#303842"), Math.max(1, dp(1))));
         }
+    }
+
+    // ---- v4.6: Bloc de Notas de Letras (global, autoguardado, vincular y sincronizar con cualquier canción) ----
+    private interface SongPickCallback {
+        void onPicked(Song song);
+    }
+
+    private void showLyricsNotepadDialog() {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(16), dp(18), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        final List<LibraryDb.LyricNote> allNotes = db != null ? db.loadAllLyricNotes() : new ArrayList<LibraryDb.LyricNote>();
+
+        LinearLayout hdr = new LinearLayout(this);
+        hdr.setOrientation(LinearLayout.HORIZONTAL);
+        hdr.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(this);
+        title.setText("📓 Bloc de Letras (" + allNotes.size() + ")");
+        title.setTextSize(18);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setTextColor(cText);
+        hdr.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView newBtn = new TextView(this);
+        newBtn.setText("＋ Nueva nota");
+        newBtn.setTextSize(12);
+        newBtn.setTypeface(null, Typeface.BOLD);
+        newBtn.setTextColor(Color.WHITE);
+        newBtn.setPadding(dp(12), dp(7), dp(12), dp(7));
+        newBtn.setBackground(roundRect(cPrimary, 14, 0, 0));
+        newBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                showLyricNoteEditorDialog(null);
+            }
+        });
+        hdr.addView(newBtn);
+        box.addView(hdr);
+
+        TextView sub = new TextView(this);
+        sub.setText("Guarda tus letras aquí con autoguardado, vincúlalas a cualquier canción y sincronízalas tocando línea por línea.");
+        sub.setTextSize(12);
+        sub.setTextColor(cTextMuted);
+        sub.setPadding(0, dp(4), 0, dp(10));
+        box.addView(sub);
+
+        final EditText filterInput = new EditText(this);
+        if (allNotes.size() >= 3) {
+            filterInput.setHint("🔍 Filtrar notas…");
+            filterInput.setSingleLine(true);
+            filterInput.setTextSize(13);
+            filterInput.setTextColor(cText);
+            filterInput.setHintTextColor(cTextMuted);
+            filterInput.setPadding(dp(12), dp(8), dp(12), dp(8));
+            filterInput.setBackground(roundRect(cSurfaceAlt, 12, cBorder, dp(1)));
+            LinearLayout.LayoutParams fiLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            fiLp.bottomMargin = dp(8);
+            box.addView(filterInput, fiLp);
+        }
+
+        ScrollView sv = new ScrollView(this);
+        final LinearLayout listCol = new LinearLayout(this);
+        listCol.setOrientation(LinearLayout.VERTICAL);
+
+        final Runnable[] renderNotes = new Runnable[1];
+        renderNotes[0] = new Runnable() {
+            @Override public void run() {
+                listCol.removeAllViews();
+                String q = (filterInput.getText() != null ? filterInput.getText().toString() : "").trim().toLowerCase(Locale.ROOT);
+                int shown = 0;
+                for (final LibraryDb.LyricNote n : allNotes) {
+                    if (!q.isEmpty()) {
+                        String hay = (n.title + " " + n.artist + " " + n.body).toLowerCase(Locale.ROOT);
+                        if (!hay.contains(q)) continue;
+                    }
+                    shown++;
+                    LinearLayout row = new LinearLayout(MainActivity.this);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setPadding(dp(12), dp(10), dp(8), dp(10));
+                    row.setBackground(roundRect(cSurfaceAlt, 13, n.isSynced() ? cGreen : cBorder, Math.max(1, dp(0.75f))));
+                    LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    rlp.bottomMargin = dp(8);
+
+                    LinearLayout info = new LinearLayout(MainActivity.this);
+                    info.setOrientation(LinearLayout.VERTICAL);
+                    TextView nt = new TextView(MainActivity.this);
+                    nt.setText(n.title + (n.artist.isEmpty() ? "" : " · " + n.artist));
+                    nt.setTextSize(14);
+                    nt.setTypeface(null, Typeface.BOLD);
+                    nt.setTextColor(cText);
+                    nt.setSingleLine(true);
+                    nt.setEllipsize(TextUtils.TruncateAt.END);
+                    info.addView(nt);
+
+                    TextView prev = new TextView(MainActivity.this);
+                    prev.setText(LyricsNoteHelper.extractPreviewLine(n.body));
+                    prev.setTextSize(12);
+                    prev.setTextColor(cTextMuted);
+                    prev.setSingleLine(true);
+                    prev.setEllipsize(TextUtils.TruncateAt.END);
+                    prev.setPadding(0, dp(2), 0, dp(2));
+                    info.addView(prev);
+
+                    StringBuilder metaSb = new StringBuilder();
+                    metaSb.append(n.getLineCount()).append(" líneas");
+                    if (n.isSynced()) metaSb.append(" · ✓ Sincronizada");
+                    if (n.isLinked()) {
+                        Song ls = songById.get(n.songId);
+                        metaSb.append(" · 🔗 ").append(ls != null ? ls.title : "Vinculada");
+                    }
+                    TextView mt = new TextView(MainActivity.this);
+                    mt.setText(metaSb.toString());
+                    mt.setTextSize(11);
+                    mt.setTextColor(n.isSynced() ? cGreen : cPrimary);
+                    mt.setSingleLine(true);
+                    mt.setEllipsize(TextUtils.TruncateAt.END);
+                    info.addView(mt);
+
+                    row.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                    TextView more = makeIconTapButton("⋮", 19, cTextMuted);
+                    more.setOnClickListener(new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            new AlertDialog.Builder(MainActivity.this)
+                                    .setTitle(n.title)
+                                    .setItems(new String[]{
+                                            "✎ Editar en el Bloc",
+                                            "⏱ Sincronizar con una canción",
+                                            "🔗 Vincular / cambiar canción",
+                                            "📤 Compartir letra / .lrc",
+                                            "🗑 Eliminar nota"
+                                    }, new android.content.DialogInterface.OnClickListener() {
+                                        @Override public void onClick(android.content.DialogInterface d, int which) {
+                                            if (which == 0) {
+                                                dlg.dismiss();
+                                                showLyricNoteEditorDialog(n);
+                                            } else if (which == 1) {
+                                                dlg.dismiss();
+                                                Song ls = n.isLinked() ? songById.get(n.songId) : null;
+                                                launchSyncFromNote(n.id, n.title, n.artist, n.body, ls);
+                                            } else if (which == 2) {
+                                                showPickSongForNoteDialog(new SongPickCallback() {
+                                                    @Override public void onPicked(Song chosen) {
+                                                        if (db != null) db.saveLyricNote(n.id, n.title, n.artist, n.body, chosen.id);
+                                                        dlg.dismiss();
+                                                        showLyricsNotepadDialog();
+                                                        Toast.makeText(MainActivity.this, "Vinculada a «" + chosen.title + "» ✓", Toast.LENGTH_SHORT).show();
+                                                    }
+                                                });
+                                            } else if (which == 3) {
+                                                Intent si = new Intent(Intent.ACTION_SEND);
+                                                si.setType("text/plain");
+                                                si.putExtra(Intent.EXTRA_SUBJECT, n.title);
+                                                si.putExtra(Intent.EXTRA_TEXT, n.title + (n.artist.isEmpty() ? "" : " — " + n.artist) + "\n\n" + n.body);
+                                                startActivity(Intent.createChooser(si, "Compartir letra"));
+                                            } else if (which == 4) {
+                                                if (db != null) db.deleteLyricNote(n.id);
+                                                dlg.dismiss();
+                                                showLyricsNotepadDialog();
+                                                Toast.makeText(MainActivity.this, "Nota eliminada", Toast.LENGTH_SHORT).show();
+                                            }
+                                        }
+                                    })
+                                    .show();
+                        }
+                    });
+                    row.addView(more);
+                    row.setOnClickListener(new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            dlg.dismiss();
+                            showLyricNoteEditorDialog(n);
+                        }
+                    });
+                    listCol.addView(row, rlp);
+                }
+                if (shown == 0) {
+                    TextView emp = new TextView(MainActivity.this);
+                    emp.setText(allNotes.isEmpty()
+                            ? "Aún no tienes notas guardadas.\nToca «＋ Nueva nota» para escribir o pegar la letra de cualquier canción."
+                            : "No hay notas que coincidan con tu filtro.");
+                    emp.setTextSize(13);
+                    emp.setTextColor(cTextMuted);
+                    emp.setGravity(Gravity.CENTER);
+                    emp.setPadding(dp(12), dp(32), dp(12), dp(32));
+                    listCol.addView(emp);
+                }
+            }
+        };
+        if (allNotes.size() >= 3) {
+            filterInput.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                @Override public void afterTextChanged(Editable s) {}
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                    renderNotes[0].run();
+                }
+            });
+        }
+        renderNotes[0].run();
+        sv.addView(listCol);
+        int maxH = Math.min((int) (getResources().getDisplayMetrics().heightPixels * 0.56f), dp(380));
+        box.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxH));
+
+        showRoundedDialog(dlg, box);
+    }
+
+    private void showLyricNoteEditorDialog(LibraryDb.LyricNote existing) {
+        final long[] noteIdRef = new long[]{existing != null ? existing.id : -1L};
+        final long[] linkedSongIdRef = new long[]{existing != null ? existing.songId : -1L};
+        final Runnable[] autoSaveRef = new Runnable[1];
+
+        final Dialog dlg = new Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(cBg);
+        root.setPadding(dp(16), dp(14), dp(16), dp(12));
+
+        // Barra superior: volver | título del editor | compartir | eliminar
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(0, 0, 0, dp(8));
+
+        TextView backBtn = makeIconTapButton("←", 22, cText);
+        top.addView(backBtn);
+
+        TextView topTitle = new TextView(this);
+        topTitle.setText("📓 Nota de letra");
+        topTitle.setTextSize(17);
+        topTitle.setTypeface(null, Typeface.BOLD);
+        topTitle.setTextColor(cText);
+        topTitle.setPadding(dp(6), 0, 0, 0);
+        top.addView(topTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final TextView statusTv = new TextView(this);
+        statusTv.setText(existing != null ? "Guardado ✓" : "Borrador nuevo");
+        statusTv.setTextSize(11);
+        statusTv.setTextColor(cGreen);
+        statusTv.setPadding(0, 0, dp(8), 0);
+        top.addView(statusTv);
+
+        TextView shareBtn = makeIconTapButton("📤", 17, cGreen);
+        top.addView(shareBtn);
+
+        TextView delBtn = makeIconTapButton("🗑", 17, Color.parseColor("#D93025"));
+        top.addView(delBtn);
+        root.addView(top);
+
+        // Campos Título y Artista
+        final EditText titleEt = new EditText(this);
+        titleEt.setHint("Título de la canción o nota");
+        titleEt.setText(existing != null ? existing.title : "");
+        titleEt.setSingleLine(true);
+        titleEt.setTextSize(15);
+        titleEt.setTypeface(null, Typeface.BOLD);
+        titleEt.setTextColor(cText);
+        titleEt.setHintTextColor(cTextMuted);
+        titleEt.setPadding(dp(12), dp(9), dp(12), dp(9));
+        titleEt.setBackground(roundRect(cSurface, 12, cBorder, dp(1)));
+        root.addView(titleEt, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final EditText artistEt = new EditText(this);
+        artistEt.setHint("Artista (opcional)");
+        artistEt.setText(existing != null ? existing.artist : "");
+        artistEt.setSingleLine(true);
+        artistEt.setTextSize(13);
+        artistEt.setTextColor(cText);
+        artistEt.setHintTextColor(cTextMuted);
+        artistEt.setPadding(dp(12), dp(8), dp(12), dp(8));
+        artistEt.setBackground(roundRect(cSurface, 12, cBorder, dp(1)));
+        LinearLayout.LayoutParams artLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        artLp.topMargin = dp(7);
+        root.addView(artistEt, artLp);
+
+        // Indicador de canción vinculada
+        final TextView linkBadge = new TextView(this);
+        linkBadge.setTextSize(12);
+        linkBadge.setTypeface(null, Typeface.BOLD);
+        linkBadge.setPadding(dp(10), dp(7), dp(10), dp(7));
+        LinearLayout.LayoutParams lbLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lbLp.topMargin = dp(7);
+        root.addView(linkBadge, lbLp);
+
+        final Runnable updateLinkBadge = new Runnable() {
+            @Override public void run() {
+                Song ls = linkedSongIdRef[0] > 0 ? songById.get(linkedSongIdRef[0]) : null;
+                if (ls != null) {
+                    linkBadge.setText("🔗 Vinculada a: " + ls.title + " (" + ls.getFormattedDuration() + ")");
+                    linkBadge.setTextColor(cGreen);
+                    linkBadge.setBackground(roundRect(cGreenSoft, 10, cGreen, Math.max(1, dp(0.6f))));
+                } else {
+                    linkBadge.setText("🔗 Sin canción vinculada — toca «Vincular» para elegir una");
+                    linkBadge.setTextColor(cTextMuted);
+                    linkBadge.setBackground(roundRect(cSurfaceAlt, 10, cBorder, Math.max(1, dp(0.5f))));
+                }
+            }
+        };
+        updateLinkBadge.run();
+
+        // Área grande tipo bloc de notas
+        final EditText bodyEt = new EditText(this);
+        bodyEt.setHint("Escribe o pega aquí la letra de la canción…\nCada salto de línea será un verso listo para sincronizar.");
+        bodyEt.setText(existing != null ? existing.body : "");
+        bodyEt.setGravity(Gravity.TOP | Gravity.START);
+        bodyEt.setTextSize(14);
+        bodyEt.setTextColor(cText);
+        bodyEt.setHintTextColor(cTextMuted);
+        bodyEt.setLineSpacing(dp(4), 1f);
+        bodyEt.setPadding(dp(14), dp(12), dp(14), dp(12));
+        bodyEt.setBackground(roundRect(cSurface, 14, cBorder, dp(1)));
+        LinearLayout.LayoutParams bdLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        bdLp.topMargin = dp(8);
+        bdLp.bottomMargin = dp(8);
+        root.addView(bodyEt, bdLp);
+
+        // Guardado inmediato y autoguardado con debounce de 700 ms
+        final Runnable saveNow = new Runnable() {
+            @Override public void run() {
+                if (db == null) return;
+                String tVal = titleEt.getText() != null ? titleEt.getText().toString().trim() : "";
+                String aVal = artistEt.getText() != null ? artistEt.getText().toString().trim() : "";
+                String bVal = bodyEt.getText() != null ? bodyEt.getText().toString() : "";
+                if (tVal.isEmpty() && bVal.trim().isEmpty() && noteIdRef[0] <= 0) return;
+                if (tVal.isEmpty()) tVal = LyricsNoteHelper.extractPreviewLine(bVal);
+                noteIdRef[0] = db.saveLyricNote(noteIdRef[0], tVal, aVal, bVal, linkedSongIdRef[0]);
+                int lines = LyricsNoteHelper.countNonEmptyLines(bVal);
+                boolean synced = LyricsNoteHelper.hasLrcTimestamps(bVal);
+                statusTv.setText("Guardado ✓ · " + lines + (synced ? " lín. (.lrc)" : " lín."));
+            }
+        };
+
+        TextWatcher autoSaver = new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void afterTextChanged(Editable s) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                statusTv.setText("Guardando…");
+                if (autoSaveRef[0] != null) uiHandler.removeCallbacks(autoSaveRef[0]);
+                autoSaveRef[0] = saveNow;
+                uiHandler.postDelayed(saveNow, 700);
+            }
+        };
+        titleEt.addTextChangedListener(autoSaver);
+        artistEt.addTextChangedListener(autoSaver);
+        bodyEt.addTextChangedListener(autoSaver);
+
+        // Barra inferior de acciones rápidas
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView linkBtn = makeSmallPill("🔗 Vincular", cPrimarySoft, cPrimary);
+        linkBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                hideKeyboard(bodyEt);
+                showPickSongForNoteDialog(new SongPickCallback() {
+                    @Override public void onPicked(Song chosen) {
+                        linkedSongIdRef[0] = chosen.id;
+                        if (titleEt.getText().toString().trim().isEmpty()) titleEt.setText(chosen.title);
+                        if (artistEt.getText().toString().trim().isEmpty() && !chosen.artist.isEmpty()) artistEt.setText(chosen.artist);
+                        updateLinkBadge.run();
+                        saveNow.run();
+                        Toast.makeText(MainActivity.this, "Vinculada a «" + chosen.title + "» ✓", Toast.LENGTH_SHORT).show();
+                    }
+                });
+            }
+        });
+        actions.addView(linkBtn, makePillLp(1f, dp(6)));
+
+        TextView playBtn = makeSmallPill("▶ Oír", cSurfaceAlt, cText);
+        playBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Song ls = linkedSongIdRef[0] > 0 ? songById.get(linkedSongIdRef[0]) : null;
+                if (ls == null) {
+                    Toast.makeText(MainActivity.this, "Primero vincula una canción", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (musicService != null) {
+                    List<Song> one = new ArrayList<>();
+                    one.add(ls);
+                    musicService.playQueue(one, 0);
+                    Toast.makeText(MainActivity.this, "▶ Reproduciendo: " + ls.title, Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+        actions.addView(playBtn, makePillLp(0.75f, dp(6)));
+
+        TextView syncBtn = makeSmallPill("⏱ Sincronizar", cGreen, Color.WHITE);
+        syncBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                hideKeyboard(bodyEt);
+                if (autoSaveRef[0] != null) uiHandler.removeCallbacks(autoSaveRef[0]);
+                saveNow.run();
+                String tVal = titleEt.getText().toString().trim();
+                String aVal = artistEt.getText().toString().trim();
+                String bVal = bodyEt.getText().toString();
+                Song ls = linkedSongIdRef[0] > 0 ? songById.get(linkedSongIdRef[0]) : null;
+                dlg.dismiss();
+                launchSyncFromNote(noteIdRef[0], tVal, aVal, bVal, ls);
+            }
+        });
+        actions.addView(syncBtn, makePillLp(1.2f, dp(6)));
+
+        TextView saveBtn = makeSmallPill("💾 Guardar", cPrimary, Color.WHITE);
+        saveBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (autoSaveRef[0] != null) uiHandler.removeCallbacks(autoSaveRef[0]);
+                saveNow.run();
+                hideKeyboard(bodyEt);
+                dlg.dismiss();
+                showLyricsNotepadDialog();
+            }
+        });
+        actions.addView(saveBtn, makePillLp(0.95f, 0));
+        root.addView(actions);
+
+        backBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (autoSaveRef[0] != null) uiHandler.removeCallbacks(autoSaveRef[0]);
+                saveNow.run();
+                hideKeyboard(bodyEt);
+                dlg.dismiss();
+                showLyricsNotepadDialog();
+            }
+        });
+        shareBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                saveNow.run();
+                Intent si = new Intent(Intent.ACTION_SEND);
+                si.setType("text/plain");
+                si.putExtra(Intent.EXTRA_SUBJECT, titleEt.getText().toString().trim());
+                si.putExtra(Intent.EXTRA_TEXT, bodyEt.getText().toString());
+                startActivity(Intent.createChooser(si, "Compartir nota de letra"));
+            }
+        });
+        delBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (autoSaveRef[0] != null) uiHandler.removeCallbacks(autoSaveRef[0]);
+                if (noteIdRef[0] > 0 && db != null) db.deleteLyricNote(noteIdRef[0]);
+                hideKeyboard(bodyEt);
+                dlg.dismiss();
+                showLyricsNotepadDialog();
+                Toast.makeText(MainActivity.this, "Nota eliminada", Toast.LENGTH_SHORT).show();
+            }
+        });
+
+        dlg.setOnDismissListener(new android.content.DialogInterface.OnDismissListener() {
+            @Override public void onDismiss(android.content.DialogInterface d) {
+                if (autoSaveRef[0] != null) uiHandler.removeCallbacks(autoSaveRef[0]);
+            }
+        });
+        dlg.setContentView(root);
+        dlg.show();
+    }
+
+    private void showPickSongForNoteDialog(final SongPickCallback cb) {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(16), dp(18), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView head = new TextView(this);
+        head.setText("🔗 Elegir canción");
+        head.setTextSize(17);
+        head.setTypeface(null, Typeface.BOLD);
+        head.setTextColor(cText);
+        head.setPadding(0, 0, 0, dp(8));
+        box.addView(head);
+
+        final EditText qEt = new EditText(this);
+        qEt.setHint("🔍 Buscar canción o artista…");
+        qEt.setSingleLine(true);
+        qEt.setTextSize(13);
+        qEt.setTextColor(cText);
+        qEt.setHintTextColor(cTextMuted);
+        qEt.setPadding(dp(12), dp(8), dp(12), dp(8));
+        qEt.setBackground(roundRect(cSurfaceAlt, 12, cBorder, dp(1)));
+        box.addView(qEt, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        ScrollView sv = new ScrollView(this);
+        final LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+
+        final Runnable populate = new Runnable() {
+            @Override public void run() {
+                list.removeAllViews();
+                String raw = qEt.getText() != null ? qEt.getText().toString().trim() : "";
+                String qn = SearchHelper.normalize(raw);
+                String[] qt = qn.isEmpty() ? new String[0] : qn.split(" ");
+                int shown = 0;
+                for (final Song s : allSongs) {
+                    if (s.id <= 0) continue;
+                    if (!qn.isEmpty() && SearchHelper.scoreSongPreNorm(s, qn, qt) <= 0) continue;
+                    list.addView(makeMenuRow("🎵  " + s.title + " · " + s.getFormattedDuration(), cText, new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            hideKeyboard(qEt);
+                            dlg.dismiss();
+                            if (cb != null) cb.onPicked(s);
+                        }
+                    }));
+                    if (++shown >= 40) break;
+                }
+                if (shown == 0) {
+                    TextView emp = new TextView(MainActivity.this);
+                    emp.setText("No se encontraron canciones.");
+                    emp.setTextColor(cTextMuted);
+                    emp.setPadding(dp(8), dp(20), dp(8), dp(20));
+                    list.addView(emp);
+                }
+            }
+        };
+        qEt.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void afterTextChanged(Editable s) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                populate.run();
+            }
+        });
+        populate.run();
+        sv.addView(list);
+        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(300));
+        sLp.topMargin = dp(8);
+        box.addView(sv, sLp);
+        showRoundedDialog(dlg, box);
+    }
+
+    private void launchSyncFromNote(final long noteId, final String title, final String artist,
+                                    final String body, final Song alreadyLinked) {
+        final List<String> cleanLines = LyricsNoteHelper.extractCleanLinesForSync(body);
+        if (cleanLines.isEmpty()) {
+            Toast.makeText(this, "Escribe al menos un verso en la nota antes de sincronizar", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (alreadyLinked != null) {
+            activeSyncNoteId = noteId;
+            openTapSyncDialog(alreadyLinked, cleanLines);
+            return;
+        }
+        showPickSongForNoteDialog(new SongPickCallback() {
+            @Override public void onPicked(Song chosen) {
+                long finalId = noteId;
+                if (db != null) {
+                    finalId = db.saveLyricNote(noteId,
+                            title.isEmpty() ? chosen.title : title,
+                            artist.isEmpty() ? chosen.artist : artist,
+                            body, chosen.id);
+                }
+                activeSyncNoteId = finalId;
+                openTapSyncDialog(chosen, cleanLines);
+            }
+        });
     }
 
     // ---- v4.3 / v4.4: Enlaces híbridos a YouTube y YouTube Music ----

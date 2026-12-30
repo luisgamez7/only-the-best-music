@@ -116,6 +116,7 @@ else
   trap 'rm -rf "$TMP_DIR"' EXIT
   cat <<'EOF' > "$TMP_DIR/OtbmValidatorTest.java"
 import com.otbm.music.AudioConverter;
+import com.otbm.music.LyricsNoteHelper;
 import com.otbm.music.LyricsParser;
 import com.otbm.music.ParametricEqHelper;
 import com.otbm.music.SafeVaultManager;
@@ -204,6 +205,15 @@ public class OtbmValidatorTest {
         String snip = SearchHelper.findLyricSnippetPreNorm("Primera linea\nTu sonrisa me recuerda al mar\n", "sonrisa recuerda", new String[]{"sonrisa", "recuerda"});
         check("SearchHelper lyric snippet pre-norm", snip != null && snip.contains("Tu sonrisa"), "snip=" + snip);
 
+        // --- LyricsNoteHelper (v4.6) ---
+        String noteBody = "[00:02.00] Primer verso\n\n[00:06.50] Segundo verso\n";
+        check("LyricsNote countNonEmptyLines", LyricsNoteHelper.countNonEmptyLines(noteBody) == 2, "count");
+        check("LyricsNote hasLrcTimestamps true", LyricsNoteHelper.hasLrcTimestamps(noteBody), "lrc true");
+        check("LyricsNote hasLrcTimestamps false", !LyricsNoteHelper.hasLrcTimestamps("Solo texto plano"), "lrc false");
+        List<String> cl = LyricsNoteHelper.extractCleanLinesForSync(noteBody);
+        check("LyricsNote strips timestamps for re-sync", cl.size() == 2 && "Primer verso".equals(cl.get(0)), "clean");
+        check("LyricsNote preview line", "Primer verso".equals(LyricsNoteHelper.extractPreviewLine(noteBody)), "preview");
+
         if (fail > 0) {
             System.out.println("UNIT SUMMARY: " + pass + " passed, " + fail + " failed");
             System.exit(1);
@@ -214,6 +224,7 @@ public class OtbmValidatorTest {
 EOF
   if javac -sourcepath src -cp "$ANDROID_JAR" -d "$TMP_DIR" \
       src/com/otbm/music/AudioConverter.java \
+      src/com/otbm/music/LyricsNoteHelper.java \
       src/com/otbm/music/ParametricEqHelper.java \
       src/com/otbm/music/SafeVaultManager.java \
       src/com/otbm/music/SearchHelper.java \

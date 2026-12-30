@@ -105,6 +105,18 @@ public class BackupManager {
         }
         root.put("streams", stArr);
 
+        // v4.6: Bloc de Notas de Letras
+        JSONArray notesArr = new JSONArray();
+        for (LibraryDb.LyricNote n : db.loadAllLyricNotes()) {
+            JSONObject no = new JSONObject();
+            no.put("title", n.title);
+            no.put("artist", n.artist);
+            no.put("body", n.body);
+            no.put("song_id", n.songId);
+            notesArr.put(no);
+        }
+        root.put("lyric_notes", notesArr);
+
         return root.toString(2);
     }
 
@@ -266,6 +278,23 @@ public class BackupManager {
                 if (!dup) {
                     db.addStream(so.optString("name", url), url, so.optString("kind", "stream"));
                     sum.streamsCount++;
+                }
+            }
+        }
+        if (root.has("lyric_notes")) {
+            List<LibraryDb.LyricNote> existingNotes = db.loadAllLyricNotes();
+            JSONArray notes = root.getJSONArray("lyric_notes");
+            for (int i = 0; i < notes.length(); i++) {
+                JSONObject no = notes.optJSONObject(i);
+                if (no == null) continue;
+                String title = no.optString("title", "Sin título").trim();
+                String body = no.optString("body", "");
+                boolean dup = false;
+                for (LibraryDb.LyricNote ex : existingNotes) {
+                    if (title.equalsIgnoreCase(ex.title) && body.equals(ex.body)) { dup = true; break; }
+                }
+                if (!dup) {
+                    db.saveLyricNote(-1L, title, no.optString("artist", ""), body, no.optLong("song_id", -1L));
                 }
             }
         }

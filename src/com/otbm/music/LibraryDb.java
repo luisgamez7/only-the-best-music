@@ -1076,6 +1076,119 @@ public class LibraryDb extends SQLiteOpenHelper {
         return 0;
     }
 
+    // ---- Bloc de Notas de Letras (v4.6) ----
+    public static class LyricNote {
+        public final long id;
+        public final String title;
+        public final String artist;
+        public final String body;
+        public final long songId;
+        public final long updatedAt;
+
+        public LyricNote(long id, String title, String artist, String body, long songId, long updatedAt) {
+            this.id = id;
+            this.title = (title != null && !title.trim().isEmpty()) ? title.trim() : "Sin título";
+            this.artist = artist != null ? artist.trim() : "";
+            this.body = body != null ? body : "";
+            this.songId = songId;
+            this.updatedAt = updatedAt;
+        }
+
+        public boolean isLinked() { return songId > 0; }
+        public boolean isSynced() { return LyricsNoteHelper.hasLrcTimestamps(body); }
+        public int getLineCount() { return LyricsNoteHelper.countNonEmptyLines(body); }
+    }
+
+    private void createLyricNotesTable(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS lyrics_notes ("
+                + "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                + "title TEXT, "
+                + "artist TEXT, "
+                + "body TEXT, "
+                + "song_id INTEGER DEFAULT -1, "
+                + "updated_at INTEGER)");
+    }
+
+    public List<LyricNote> loadAllLyricNotes() {
+        List<LyricNote> out = new ArrayList<>();
+        Cursor c = null;
+        try {
+            SQLiteDatabase db = getReadableDatabase();
+            createLyricNotesTable(db);
+            c = db.rawQuery("SELECT id, title, artist, body, song_id, updated_at FROM lyrics_notes ORDER BY updated_at DESC", null);
+            while (c.moveToNext()) {
+                out.add(new LyricNote(c.getLong(0), c.getString(1), c.getString(2),
+                        c.getString(3), c.getLong(4), c.getLong(5)));
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return out;
+    }
+
+    public LyricNote getLyricNote(long id) {
+        if (id <= 0) return null;
+        Cursor c = null;
+        try {
+            SQLiteDatabase db = getReadableDatabase();
+            createLyricNotesTable(db);
+            c = db.rawQuery("SELECT id, title, artist, body, song_id, updated_at FROM lyrics_notes WHERE id=?",
+                    new String[]{String.valueOf(id)});
+            if (c.moveToFirst()) {
+                return new LyricNote(c.getLong(0), c.getString(1), c.getString(2),
+                        c.getString(3), c.getLong(4), c.getLong(5));
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return null;
+    }
+
+    public long saveLyricNote(long id, String title, String artist, String body, long songId) {
+        try {
+            SQLiteDatabase db = getWritableDatabase();
+            createLyricNotesTable(db);
+            ContentValues cv = new ContentValues();
+            cv.put("title", (title != null && !title.trim().isEmpty()) ? title.trim() : "Sin título");
+            cv.put("artist", artist == null ? "" : artist.trim());
+            cv.put("body", body == null ? "" : body);
+            cv.put("song_id", songId > 0 ? songId : -1L);
+            cv.put("updated_at", System.currentTimeMillis());
+            if (id > 0) {
+                int rows = db.update("lyrics_notes", cv, "id=?", new String[]{String.valueOf(id)});
+                if (rows > 0) return id;
+            }
+            return db.insert("lyrics_notes", null, cv);
+        } catch (Exception ignored) {
+            return id > 0 ? id : -1L;
+        }
+    }
+
+    public void deleteLyricNote(long id) {
+        if (id <= 0) return;
+        try {
+            SQLiteDatabase db = getWritableDatabase();
+            createLyricNotesTable(db);
+            db.delete("lyrics_notes", "id=?", new String[]{String.valueOf(id)});
+        } catch (Exception ignored) {}
+    }
+
+    public int getLyricNotesCount() {
+        Cursor c = null;
+        try {
+            SQLiteDatabase db = getReadableDatabase();
+            createLyricNotesTable(db);
+            c = db.rawQuery("SELECT COUNT(*) FROM lyrics_notes", null);
+            if (c.moveToFirst()) return c.getInt(0);
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return 0;
+    }
+
     public static long getDatabaseSizeBytes(Context ctx) {
         if (ctx == null) return 0L;
         java.io.File f = ctx.getDatabasePath(DB_NAME);
