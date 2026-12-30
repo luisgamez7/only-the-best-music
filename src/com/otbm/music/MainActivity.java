@@ -197,7 +197,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     // Referencias para actualizar el diálogo del reproductor completo
     private Dialog playerDialog;
     private TextView dlgTitle, dlgMeta, dlgCurTime, dlgTotTime, dlgPlayBtn, dlgFallbackIcon;
-    private TextView dlgTranslateBtn, dlgTranslationTv, dlgYtBtn;
+    private TextView dlgTranslateBtn, dlgTranslationTv, dlgYtBtn, dlgYtOpenBtn, dlgYtmOpenBtn;
     private long dlgTranslationSongId = -1L;
     private String dlgLastTranslationText = "";
     private boolean dlgTranslationShown = false;
@@ -1336,7 +1336,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         titleWrap.addView(appTitle);
 
         TextView verBadge = new TextView(this);
-        verBadge.setText("v4.3");
+        verBadge.setText("v4.4");
         verBadge.setTextSize(10);
         verBadge.setTypeface(null, Typeface.BOLD);
         verBadge.setTextColor(cGreen);
@@ -1424,10 +1424,23 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         chipScroll.addView(modeRow);
         page.addView(chipScroll);
 
-        // v3.9 / v4.0 / v4.1: Accesos rápidos a la vista (sin esconder tus funciones estrella)
+        // v3.9 / v4.0 / v4.1 / v4.4: Accesos rápidos a la vista (sin esconder tus funciones estrella)
         LinearLayout quickRow = new LinearLayout(this);
         quickRow.setOrientation(LinearLayout.HORIZONTAL);
         quickRow.setPadding(dp(16), 0, dp(16), dp(8));
+
+        TextView qYt = makeQuickActionPill("▶ YT / YTM", Color.parseColor("#B3261E"), Color.WHITE);
+        qYt.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Song cur = musicService != null ? musicService.getCurrentSong() : null;
+                if (cur != null) {
+                    showYouTubeLinksDialog(cur);
+                } else {
+                    Toast.makeText(MainActivity.this, "Reproduce una canción primero o toca ⋮ → YouTube / YT Music", Toast.LENGTH_LONG).show();
+                }
+            }
+        });
+        quickRow.addView(qYt, makeQuickLp(dp(7)));
 
         TextView qVault = makeQuickActionPill("🔒 Segura", Color.parseColor("#3B2D1F"), Color.parseColor("#FDD663"));
         qVault.setOnClickListener(new View.OnClickListener() {
@@ -3838,8 +3851,81 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         dlgMeta = new TextView(this);
         dlgMeta.setTextSize(14);
         dlgMeta.setTextColor(cTextMuted);
-        dlgMeta.setPadding(0, dp(4), 0, dp(16));
+        dlgMeta.setPadding(0, dp(4), 0, dp(10));
         root.addView(dlgMeta);
+
+        // v4.4: Barra visible de acceso directo a YouTube y YouTube Music
+        LinearLayout ytBar = new LinearLayout(this);
+        ytBar.setOrientation(LinearLayout.HORIZONTAL);
+        ytBar.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams ytBarLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ytBarLp.bottomMargin = dp(12);
+
+        dlgYtOpenBtn = new TextView(this);
+        dlgYtOpenBtn.setText("▶ YouTube");
+        dlgYtOpenBtn.setTextSize(12);
+        dlgYtOpenBtn.setTypeface(null, Typeface.BOLD);
+        dlgYtOpenBtn.setGravity(Gravity.CENTER);
+        dlgYtOpenBtn.setPadding(dp(10), dp(8), dp(10), dp(8));
+        dlgYtOpenBtn.setTextColor(Color.WHITE);
+        dlgYtOpenBtn.setBackground(roundRect(Color.parseColor("#CC0000"), 14, 0, 0));
+        dlgYtOpenBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Song cur = musicService != null ? musicService.getCurrentSong() : null;
+                if (cur == null) return;
+                LibraryDb.YtLinkInfo info = (db != null && cur.id > 0) ? db.getYouTubeLink(cur.id) : null;
+                if (info != null && info.hasDirectLink() && !info.getBestYouTubeUrl().isEmpty()) {
+                    YouTubeLinkHelper.openUrlInPreferredApp(MainActivity.this, info.getBestYouTubeUrl(), false);
+                } else {
+                    showYouTubeLinksDialog(cur);
+                }
+            }
+        });
+        ytBar.addView(dlgYtOpenBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        dlgYtmOpenBtn = new TextView(this);
+        dlgYtmOpenBtn.setText("🎵 YT Music");
+        dlgYtmOpenBtn.setTextSize(12);
+        dlgYtmOpenBtn.setTypeface(null, Typeface.BOLD);
+        dlgYtmOpenBtn.setGravity(Gravity.CENTER);
+        dlgYtmOpenBtn.setPadding(dp(10), dp(8), dp(10), dp(8));
+        dlgYtmOpenBtn.setTextColor(Color.WHITE);
+        dlgYtmOpenBtn.setBackground(roundRect(Color.parseColor("#B3261E"), 14, 0, 0));
+        LinearLayout.LayoutParams ytmBtnLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        ytmBtnLp.leftMargin = dp(8);
+        dlgYtmOpenBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Song cur = musicService != null ? musicService.getCurrentSong() : null;
+                if (cur == null) return;
+                LibraryDb.YtLinkInfo info = (db != null && cur.id > 0) ? db.getYouTubeLink(cur.id) : null;
+                if (info != null && info.hasDirectLink() && !info.getBestYouTubeMusicUrl().isEmpty()) {
+                    YouTubeLinkHelper.openUrlInPreferredApp(MainActivity.this, info.getBestYouTubeMusicUrl(), true);
+                } else {
+                    showYouTubeLinksDialog(cur);
+                }
+            }
+        });
+        ytBar.addView(dlgYtmOpenBtn, ytmBtnLp);
+
+        TextView ytCfgBtn = new TextView(this);
+        ytCfgBtn.setText("⚙");
+        ytCfgBtn.setTextSize(15);
+        ytCfgBtn.setTypeface(null, Typeface.BOLD);
+        ytCfgBtn.setGravity(Gravity.CENTER);
+        ytCfgBtn.setTextColor(Color.WHITE);
+        ytCfgBtn.setBackground(roundRect(Color.parseColor("#4DFFFFFF"), 14, 0, 0));
+        ytCfgBtn.setContentDescription("Gestionar enlace de YouTube y YT Music");
+        LinearLayout.LayoutParams cfgLp = new LinearLayout.LayoutParams(dp(38), dp(34));
+        cfgLp.leftMargin = dp(8);
+        ytCfgBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Song cur = musicService != null ? musicService.getCurrentSong() : null;
+                if (cur != null) showYouTubeLinksDialog(cur);
+            }
+        });
+        ytBar.addView(ytCfgBtn, cfgLp);
+        root.addView(ytBar, ytBarLp);
 
         // Barra de progreso
         dlgSeekBar = new SeekBar(this);
@@ -5128,6 +5214,22 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         sub.setPadding(0, dp(3), 0, dp(12));
         box.addView(sub);
 
+        if (song.id > 0 && song.path != null && !song.path.startsWith("http://") && !song.path.startsWith("https://")) {
+            LibraryDb.YtLinkInfo ytTopInfo = db != null ? db.getYouTubeLink(song.id) : null;
+            String ytTopLabel = (ytTopInfo != null && ytTopInfo.hasDirectLink())
+                    ? "▶  YouTube / YT Music (enlace ✓)"
+                    : (ytTopInfo != null && ytTopInfo.notFound
+                        ? "▶  YouTube / YT Music (no aparece)"
+                        : "▶  YouTube / YT Music");
+            box.addView(makeMenuRow(ytTopLabel, Color.parseColor("#EA4335"), new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    dlg.dismiss();
+                    showYouTubeLinksDialog(song);
+                }
+            }));
+        }
+
         if (prefs.isTitleTranslatorEnabled() && TitleTranslator.isStrictlyEnglishTitle(song.title, song.artist)) {
             box.addView(makeMenuRow("🌐  Traducir título (EN → ES)", cGreen, new View.OnClickListener() {
                 @Override public void onClick(View v) {
@@ -5265,18 +5367,6 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 public void onClick(View v) {
                     dlg.dismiss();
                     showAudioConverterDialog(song);
-                }
-            }));
-
-            LibraryDb.YtLinkInfo ytRowInfo = db != null ? db.getYouTubeLink(song.id) : null;
-            String ytRowLabel = (ytRowInfo != null && ytRowInfo.hasDirectLink())
-                    ? "▶  YouTube / YT Music (enlace guardado ✓)"
-                    : "▶  YouTube / YT Music";
-            box.addView(makeMenuRow(ytRowLabel, Color.parseColor("#EA4335"), new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    dlg.dismiss();
-                    showYouTubeLinksDialog(song);
                 }
             }));
 
@@ -7614,7 +7704,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 updatePlayerDialogContent();
             }
         }));
-        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v4.3)", cText, new View.OnClickListener() {
+        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v4.4)", cText, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 dlg.dismiss();
                 showAboutChangelogDialog();
@@ -7800,7 +7890,11 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     }
 
     private void showAboutChangelogDialog() {
-        String log = "v4.3 — Enlaces híbridos a YouTube y YouTube Music\n"
+        String log = "v4.4 — Botones de YouTube y YT Music bien visibles\n"
+                + "• Dos botones grandes y claros («▶ YouTube» y «🎵 YT Music» + ⚙) justo debajo del título/artista dentro del reproductor grande; muestran ✓ cuando la canción tiene enlace directo guardado.\n"
+                + "• Nuevo acceso rápido rojo «▶ YT / YTM» al principio de la franja superior en Explorar (para la canción que suena).\n"
+                + "• La opción «▶ YouTube / YT Music» ahora aparece arriba del todo al tocar ⋮ en cualquier canción (sin tener que bajar en el menú).\n\n"
+                + "v4.3 — Enlaces híbridos a YouTube y YouTube Music\n"
                 + "• Nuevo botón discreto «YT» en el reproductor grande (se ilumina rojo con ✓ cuando la canción tiene enlace directo confirmado) y opción «▶ YouTube / YT Music» en el menú ⋮ de cada canción.\n"
                 + "• Base de datos local SQLite (song_yt_links): guarda el enlace exacto de YouTube y YouTube Music por canción, o permite marcar «No aparece en YouTube».\n"
                 + "• Enfoque híbrido gratis y 0 KB extra: búsqueda automática bajo demanda ordenada por cercanía de duración (con vista previa para confirmar), pegar enlace manual (youtube.com, music.youtube.com, youtu.be, Shorts o ID), y respaldo infalible de búsqueda directa limpiando el título original.\n"
@@ -9708,22 +9802,50 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         }
     }
 
-    // ---- v4.3: Enlaces híbridos a YouTube y YouTube Music ----
+    // ---- v4.3 / v4.4: Enlaces híbridos a YouTube y YouTube Music ----
     private void updatePlayerYtButton(Song song) {
-        if (dlgYtBtn == null || song == null) return;
+        if (song == null) return;
         LibraryDb.YtLinkInfo info = (db != null && song.id > 0) ? db.getYouTubeLink(song.id) : null;
-        if (info != null && info.hasDirectLink()) {
-            dlgYtBtn.setText("YT ✓");
-            dlgYtBtn.setTextColor(Color.WHITE);
-            dlgYtBtn.setBackground(roundRect(Color.parseColor("#CC0000"), 14, 0, 0));
-        } else if (info != null && info.notFound) {
-            dlgYtBtn.setText("YT —");
-            dlgYtBtn.setTextColor(cTextMuted);
-            dlgYtBtn.setBackground(roundRect(cSurfaceAlt, 14, cBorder, Math.max(1, dp(0.5f))));
-        } else {
-            dlgYtBtn.setText("YT");
-            dlgYtBtn.setTextColor(cTextMuted);
-            dlgYtBtn.setBackground(roundRect(cPrimarySoft, 14, 0, 0));
+        boolean hasLink = (info != null && info.hasDirectLink());
+        boolean notFound = (info != null && info.notFound);
+        if (dlgYtBtn != null) {
+            if (hasLink) {
+                dlgYtBtn.setText("YT ✓");
+                dlgYtBtn.setTextColor(Color.WHITE);
+                dlgYtBtn.setBackground(roundRect(Color.parseColor("#CC0000"), 14, 0, 0));
+            } else if (notFound) {
+                dlgYtBtn.setText("YT —");
+                dlgYtBtn.setTextColor(cTextMuted);
+                dlgYtBtn.setBackground(roundRect(cSurfaceAlt, 14, cBorder, Math.max(1, dp(0.5f))));
+            } else {
+                dlgYtBtn.setText("YT");
+                dlgYtBtn.setTextColor(cTextMuted);
+                dlgYtBtn.setBackground(roundRect(cPrimarySoft, 14, 0, 0));
+            }
+        }
+        if (dlgYtOpenBtn != null && dlgYtmOpenBtn != null) {
+            if (hasLink) {
+                dlgYtOpenBtn.setText("▶ YouTube ✓");
+                dlgYtOpenBtn.setTextColor(Color.WHITE);
+                dlgYtOpenBtn.setBackground(roundRect(Color.parseColor("#CC0000"), 14, 0, 0));
+                dlgYtmOpenBtn.setText("🎵 YT Music ✓");
+                dlgYtmOpenBtn.setTextColor(Color.WHITE);
+                dlgYtmOpenBtn.setBackground(roundRect(Color.parseColor("#B3261E"), 14, 0, 0));
+            } else if (notFound) {
+                dlgYtOpenBtn.setText("▶ YouTube (—)");
+                dlgYtOpenBtn.setTextColor(Color.parseColor("#CCFFFFFF"));
+                dlgYtOpenBtn.setBackground(roundRect(Color.parseColor("#33FFFFFF"), 14, Color.parseColor("#44FFFFFF"), Math.max(1, dp(0.8f))));
+                dlgYtmOpenBtn.setText("🎵 YT Music (—)");
+                dlgYtmOpenBtn.setTextColor(Color.parseColor("#CCFFFFFF"));
+                dlgYtmOpenBtn.setBackground(roundRect(Color.parseColor("#33FFFFFF"), 14, Color.parseColor("#44FFFFFF"), Math.max(1, dp(0.8f))));
+            } else {
+                dlgYtOpenBtn.setText("▶ YouTube");
+                dlgYtOpenBtn.setTextColor(Color.WHITE);
+                dlgYtOpenBtn.setBackground(roundRect(Color.parseColor("#CC0000"), 14, Color.parseColor("#55FFFFFF"), Math.max(1, dp(0.8f))));
+                dlgYtmOpenBtn.setText("🎵 YT Music");
+                dlgYtmOpenBtn.setTextColor(Color.WHITE);
+                dlgYtmOpenBtn.setBackground(roundRect(Color.parseColor("#B3261E"), 14, Color.parseColor("#55FFFFFF"), Math.max(1, dp(0.8f))));
+            }
         }
     }
 
