@@ -120,6 +120,7 @@ import com.otbm.music.LyricsParser;
 import com.otbm.music.ParametricEqHelper;
 import com.otbm.music.SafeVaultManager;
 import com.otbm.music.TitleTranslator;
+import com.otbm.music.YouTubeLinkHelper;
 import java.util.List;
 
 public class OtbmValidatorTest {
@@ -183,6 +184,20 @@ public class OtbmValidatorTest {
         check("AudioConverter sanitizes illegal chars", !cleanName.contains(":") && !cleanName.contains("/") && !cleanName.contains("*") && !cleanName.contains("?"), "got=" + cleanName);
         check("AudioConverter handles blank name", "audio".equals(AudioConverter.sanitizeBaseName("   ")), "blank");
 
+        // --- YouTubeLinkHelper (v4.3) ---
+        check("YT extract watch?v=", "dQw4w9WgXcQ".equals(YouTubeLinkHelper.extractVideoId("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RD1")), "watch");
+        check("YT extract music.youtube.com", "dQw4w9WgXcQ".equals(YouTubeLinkHelper.extractVideoId("https://music.youtube.com/watch?v=dQw4w9WgXcQ&feature=share")), "ytm");
+        check("YT extract youtu.be", "dQw4w9WgXcQ".equals(YouTubeLinkHelper.extractVideoId("https://youtu.be/dQw4w9WgXcQ?si=abc")), "short");
+        check("YT extract bare ID", "dQw4w9WgXcQ".equals(YouTubeLinkHelper.extractVideoId("dQw4w9WgXcQ")), "bare");
+        check("YT reject invalid URL", YouTubeLinkHelper.extractVideoId("https://example.com/song") == null, "invalid accepted");
+        String q = YouTubeLinkHelper.buildCleanQuery("01 - My Song (Official Video) [MP3]", "fallback", "Artist Name");
+        check("YT clean query strips prefix & junk", q.equals("My Song Artist Name"), "got=" + q);
+        String sampleHtml =
+            "\"videoRenderer\":{\"videoId\":\"aaaaaaaaaaa\",\"title\":{\"runs\":[{\"text\":\"Live Extended\"}]},\"ownerText\":{\"runs\":[{\"text\":\"Fan\"}]},\"lengthText\":{\"simpleText\":\"6:10\"}}," +
+            "\"videoRenderer\":{\"videoId\":\"bbbbbbbbbbb\",\"title\":{\"runs\":[{\"text\":\"Official Audio\"}]},\"ownerText\":{\"runs\":[{\"text\":\"Band\"}]},\"lengthText\":{\"simpleText\":\"3:22\"}}";
+        List<YouTubeLinkHelper.Candidate> cands = YouTubeLinkHelper.parseSearchCandidatesFromHtml(sampleHtml, 200_000L);
+        check("YT html parser picks closest duration first", cands.size() == 2 && "bbbbbbbbbbb".equals(cands.get(0).videoId), "count=" + cands.size());
+
         if (fail > 0) {
             System.out.println("UNIT SUMMARY: " + pass + " passed, " + fail + " failed");
             System.exit(1);
@@ -197,6 +212,7 @@ EOF
       src/com/otbm/music/SafeVaultManager.java \
       src/com/otbm/music/TitleTranslator.java \
       src/com/otbm/music/LyricsParser.java \
+      src/com/otbm/music/YouTubeLinkHelper.java \
       "$TMP_DIR/OtbmValidatorTest.java" >/dev/null 2>"$TMP_DIR/javac.err"; then
     if java -cp "$TMP_DIR:$ANDROID_JAR" OtbmValidatorTest; then
       ok "All JVM unit tests passed"

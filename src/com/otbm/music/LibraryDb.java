@@ -976,6 +976,106 @@ public class LibraryDb extends SQLiteOpenHelper {
         } catch (Exception ignored) {}
     }
 
+    // ---- Enlaces híbridos a YouTube y YouTube Music (v4.3) ----
+    public static class YtLinkInfo {
+        public final long songId;
+        public final String videoId;
+        public final String ytUrl;
+        public final String ytmUrl;
+        public final boolean notFound;
+
+        public YtLinkInfo(long songId, String videoId, String ytUrl, String ytmUrl, boolean notFound) {
+            this.songId = songId;
+            this.videoId = videoId != null ? videoId : "";
+            this.ytUrl = ytUrl != null ? ytUrl : "";
+            this.ytmUrl = ytmUrl != null ? ytmUrl : "";
+            this.notFound = notFound;
+        }
+
+        public boolean hasDirectLink() {
+            return !notFound && (!videoId.isEmpty() || !ytUrl.isEmpty() || !ytmUrl.isEmpty());
+        }
+
+        public String getBestYouTubeUrl() {
+            if (!ytUrl.isEmpty()) return ytUrl;
+            if (!videoId.isEmpty()) return YouTubeLinkHelper.buildVideoUrl(videoId);
+            return "";
+        }
+
+        public String getBestYouTubeMusicUrl() {
+            if (!ytmUrl.isEmpty()) return ytmUrl;
+            if (!videoId.isEmpty()) return YouTubeLinkHelper.buildMusicUrl(videoId);
+            return "";
+        }
+    }
+
+    private void createYouTubeLinksTable(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS song_yt_links ("
+                + "song_id INTEGER PRIMARY KEY, "
+                + "video_id TEXT, "
+                + "yt_url TEXT, "
+                + "ytm_url TEXT, "
+                + "not_found INTEGER DEFAULT 0, "
+                + "updated_at INTEGER)");
+    }
+
+    public YtLinkInfo getYouTubeLink(long songId) {
+        if (songId <= 0) return null;
+        Cursor c = null;
+        try {
+            SQLiteDatabase db = getReadableDatabase();
+            createYouTubeLinksTable(db);
+            c = db.rawQuery("SELECT video_id, yt_url, ytm_url, not_found FROM song_yt_links WHERE song_id=?",
+                    new String[]{String.valueOf(songId)});
+            if (c.moveToFirst()) {
+                return new YtLinkInfo(songId, c.getString(0), c.getString(1), c.getString(2), c.getInt(3) == 1);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return null;
+    }
+
+    public void saveYouTubeLink(long songId, String videoId, String ytUrl, String ytmUrl, boolean notFound) {
+        if (songId <= 0) return;
+        try {
+            SQLiteDatabase db = getWritableDatabase();
+            createYouTubeLinksTable(db);
+            ContentValues cv = new ContentValues();
+            cv.put("song_id", songId);
+            cv.put("video_id", videoId == null ? "" : videoId.trim());
+            cv.put("yt_url", ytUrl == null ? "" : ytUrl.trim());
+            cv.put("ytm_url", ytmUrl == null ? "" : ytmUrl.trim());
+            cv.put("not_found", notFound ? 1 : 0);
+            cv.put("updated_at", System.currentTimeMillis());
+            db.insertWithOnConflict("song_yt_links", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+        } catch (Exception ignored) {}
+    }
+
+    public void deleteYouTubeLink(long songId) {
+        if (songId <= 0) return;
+        try {
+            SQLiteDatabase db = getWritableDatabase();
+            createYouTubeLinksTable(db);
+            db.delete("song_yt_links", "song_id=?", new String[]{String.valueOf(songId)});
+        } catch (Exception ignored) {}
+    }
+
+    public int getYouTubeLinkedCount() {
+        Cursor c = null;
+        try {
+            SQLiteDatabase db = getReadableDatabase();
+            createYouTubeLinksTable(db);
+            c = db.rawQuery("SELECT COUNT(*) FROM song_yt_links WHERE not_found=0 AND (video_id<>'' OR yt_url<>'' OR ytm_url<>'')", null);
+            if (c.moveToFirst()) return c.getInt(0);
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return 0;
+    }
+
     public static long getDatabaseSizeBytes(Context ctx) {
         if (ctx == null) return 0L;
         java.io.File f = ctx.getDatabasePath(DB_NAME);

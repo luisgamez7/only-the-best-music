@@ -197,7 +197,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     // Referencias para actualizar el diálogo del reproductor completo
     private Dialog playerDialog;
     private TextView dlgTitle, dlgMeta, dlgCurTime, dlgTotTime, dlgPlayBtn, dlgFallbackIcon;
-    private TextView dlgTranslateBtn, dlgTranslationTv;
+    private TextView dlgTranslateBtn, dlgTranslationTv, dlgYtBtn;
     private long dlgTranslationSongId = -1L;
     private String dlgLastTranslationText = "";
     private boolean dlgTranslationShown = false;
@@ -1336,7 +1336,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         titleWrap.addView(appTitle);
 
         TextView verBadge = new TextView(this);
-        verBadge.setText("v4.2");
+        verBadge.setText("v4.3");
         verBadge.setTextSize(10);
         verBadge.setTypeface(null, Typeface.BOLD);
         verBadge.setTextColor(cGreen);
@@ -3761,6 +3761,27 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         });
         titleRow.addView(dlgTranslateBtn, trLp);
 
+        dlgYtBtn = new TextView(this);
+        dlgYtBtn.setText("YT");
+        dlgYtBtn.setTextSize(11);
+        dlgYtBtn.setTypeface(null, Typeface.BOLD);
+        dlgYtBtn.setTextColor(cTextMuted);
+        dlgYtBtn.setGravity(Gravity.CENTER);
+        dlgYtBtn.setPadding(dp(8), dp(8), dp(8), dp(8));
+        dlgYtBtn.setBackground(roundRect(cPrimarySoft, 14, 0, 0));
+        dlgYtBtn.setContentDescription("Enlace a YouTube y YouTube Music");
+        LinearLayout.LayoutParams ytLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(38));
+        ytLp.leftMargin = dp(6);
+        dlgYtBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (musicService != null && musicService.getCurrentSong() != null) {
+                    showYouTubeLinksDialog(musicService.getCurrentSong());
+                }
+            }
+        });
+        titleRow.addView(dlgYtBtn, ytLp);
+
         TextView dlgLyricsBtn = new TextView(this);
         dlgLyricsBtn.setText("📝");
         dlgLyricsBtn.setTextSize(18);
@@ -4176,6 +4197,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         Song s = musicService.getCurrentSong();
         if (s == null) return;
         dlgTitle.setText(s.title);
+        updatePlayerYtButton(s);
         if (dlgTranslateBtn != null && dlgTranslationTv != null) {
             boolean showPill = prefs.isTitleTranslatorEnabled()
                     && TitleTranslator.isStrictlyEnglishTitle(s.title, s.artist);
@@ -5243,6 +5265,18 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 public void onClick(View v) {
                     dlg.dismiss();
                     showAudioConverterDialog(song);
+                }
+            }));
+
+            LibraryDb.YtLinkInfo ytRowInfo = db != null ? db.getYouTubeLink(song.id) : null;
+            String ytRowLabel = (ytRowInfo != null && ytRowInfo.hasDirectLink())
+                    ? "▶  YouTube / YT Music (enlace guardado ✓)"
+                    : "▶  YouTube / YT Music";
+            box.addView(makeMenuRow(ytRowLabel, Color.parseColor("#EA4335"), new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    dlg.dismiss();
+                    showYouTubeLinksDialog(song);
                 }
             }));
 
@@ -7580,7 +7614,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 updatePlayerDialogContent();
             }
         }));
-        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v4.2)", cText, new View.OnClickListener() {
+        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v4.3)", cText, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 dlg.dismiss();
                 showAboutChangelogDialog();
@@ -7766,7 +7800,12 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     }
 
     private void showAboutChangelogDialog() {
-        String log = "v4.2 — Corrección definitiva del salto al inicio al renombrar\n"
+        String log = "v4.3 — Enlaces híbridos a YouTube y YouTube Music\n"
+                + "• Nuevo botón discreto «YT» en el reproductor grande (se ilumina rojo con ✓ cuando la canción tiene enlace directo confirmado) y opción «▶ YouTube / YT Music» en el menú ⋮ de cada canción.\n"
+                + "• Base de datos local SQLite (song_yt_links): guarda el enlace exacto de YouTube y YouTube Music por canción, o permite marcar «No aparece en YouTube».\n"
+                + "• Enfoque híbrido gratis y 0 KB extra: búsqueda automática bajo demanda ordenada por cercanía de duración (con vista previa para confirmar), pegar enlace manual (youtube.com, music.youtube.com, youtu.be, Shorts o ID), y respaldo infalible de búsqueda directa limpiando el título original.\n"
+                + "• Abre directo en la app de YouTube / YT Music instalada (o navegador) y permite copiar o compartir el enlace.\n\n"
+                + "v4.2 — Corrección definitiva del salto al inicio al renombrar\n"
                 + "• Renombrar canciones ya NO destruye ni reconstruye la lista: actualiza la misma vista en el sitio (SongAdapter.replaceItems) y evita que el buscador superior robe el foco.\n"
                 + "• Cierra el teclado y el diálogo ANTES de desplazar, y re-aplica la posición en múltiples pasadas (inmediata, post, 120 ms y 320 ms) tras el ajuste del teclado (adjustResize).\n"
                 + "• Captura el ID y la altura exacta en píxeles de la canción inmediatamente debajo desde las filas reales en pantalla, incluyendo ahora también la pestaña Marcadas y Videos.\n\n"
@@ -9667,6 +9706,336 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             carMarkBtn.setBackground(roundRect(mk ? Color.parseColor("#1D3D2B") : Color.parseColor("#1E242C"),
                     26, mk ? Color.parseColor("#81C995") : Color.parseColor("#303842"), Math.max(1, dp(1))));
         }
+    }
+
+    // ---- v4.3: Enlaces híbridos a YouTube y YouTube Music ----
+    private void updatePlayerYtButton(Song song) {
+        if (dlgYtBtn == null || song == null) return;
+        LibraryDb.YtLinkInfo info = (db != null && song.id > 0) ? db.getYouTubeLink(song.id) : null;
+        if (info != null && info.hasDirectLink()) {
+            dlgYtBtn.setText("YT ✓");
+            dlgYtBtn.setTextColor(Color.WHITE);
+            dlgYtBtn.setBackground(roundRect(Color.parseColor("#CC0000"), 14, 0, 0));
+        } else if (info != null && info.notFound) {
+            dlgYtBtn.setText("YT —");
+            dlgYtBtn.setTextColor(cTextMuted);
+            dlgYtBtn.setBackground(roundRect(cSurfaceAlt, 14, cBorder, Math.max(1, dp(0.5f))));
+        } else {
+            dlgYtBtn.setText("YT");
+            dlgYtBtn.setTextColor(cTextMuted);
+            dlgYtBtn.setBackground(roundRect(cPrimarySoft, 14, 0, 0));
+        }
+    }
+
+    private void showYouTubeLinksDialog(final Song song) {
+        if (song == null) return;
+        final LibraryDb.YtLinkInfo info = (db != null && song.id > 0) ? db.getYouTubeLink(song.id) : null;
+        final boolean hasLink = (info != null && info.hasDirectLink());
+        final String cleanQuery = YouTubeLinkHelper.buildCleanQuery(song.originalTitle, song.title, song.artist);
+
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(18), dp(20), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView head = new TextView(this);
+        head.setText("▶ YouTube y YT Music");
+        head.setTextSize(17);
+        head.setTypeface(null, Typeface.BOLD);
+        head.setTextColor(cText);
+        box.addView(head);
+
+        TextView sub = new TextView(this);
+        if (hasLink) {
+            sub.setText("Enlace directo confirmado para «" + song.title + "».");
+            sub.setTextColor(cGreen);
+        } else if (info != null && info.notFound) {
+            sub.setText("Marcada como «No aparece en YouTube» para «" + song.title + "».");
+            sub.setTextColor(cTextMuted);
+        } else {
+            sub.setText("«" + song.title + "» aún no tiene enlace guardado.\nBúsqueda limpia: " + cleanQuery);
+            sub.setTextColor(cTextMuted);
+        }
+        sub.setTextSize(12);
+        sub.setPadding(0, dp(4), 0, dp(10));
+        box.addView(sub);
+
+        if (hasLink) {
+            final String ytUrl = info.getBestYouTubeUrl();
+            final String ytmUrl = info.getBestYouTubeMusicUrl();
+            if (!ytUrl.isEmpty()) {
+                box.addView(makeMenuRow("▶  Abrir directo en YouTube", Color.parseColor("#EA4335"), new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        dlg.dismiss();
+                        if (!YouTubeLinkHelper.openUrlInPreferredApp(MainActivity.this, ytUrl, false)) {
+                            Toast.makeText(MainActivity.this, "No se pudo abrir el enlace", Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                }));
+            }
+            if (!ytmUrl.isEmpty()) {
+                box.addView(makeMenuRow("🎵  Abrir directo en YouTube Music", Color.parseColor("#FF5252"), new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        dlg.dismiss();
+                        if (!YouTubeLinkHelper.openUrlInPreferredApp(MainActivity.this, ytmUrl, true)) {
+                            Toast.makeText(MainActivity.this, "No se pudo abrir YT Music", Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                }));
+            }
+            box.addView(makeMenuRow("📋  Copiar enlace(s)", cPrimary, new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    String text = (!ytmUrl.isEmpty() && !ytUrl.isEmpty())
+                            ? "YouTube: " + ytUrl + "\nYT Music: " + ytmUrl
+                            : (!ytUrl.isEmpty() ? ytUrl : ytmUrl);
+                    copyTextToClipboard("Enlace YouTube", text);
+                    dlg.dismiss();
+                }
+            }));
+            box.addView(makeMenuRow("📤  Compartir enlace", cGreen, new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    dlg.dismiss();
+                    Intent si = new Intent(Intent.ACTION_SEND);
+                    si.setType("text/plain");
+                    si.putExtra(Intent.EXTRA_TEXT, song.title + " — " + (!ytmUrl.isEmpty() ? ytmUrl : ytUrl));
+                    startActivity(Intent.createChooser(si, "Compartir enlace de YouTube"));
+                }
+            }));
+            box.addView(makeMenuRow("🔍  Buscar otra coincidencia", cText, new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    dlg.dismiss();
+                    showYouTubeCandidateSearchDialog(song);
+                }
+            }));
+            box.addView(makeMenuRow("✎  Editar enlace manual", cText, new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    dlg.dismiss();
+                    showManualYouTubeLinkDialog(song, info);
+                }
+            }));
+            box.addView(makeMenuRow("🗑  Quitar enlace guardado", Color.parseColor("#D93025"), new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (db != null) db.deleteYouTubeLink(song.id);
+                    updatePlayerYtButton(song);
+                    dlg.dismiss();
+                    Toast.makeText(MainActivity.this, "Enlace quitado ✓", Toast.LENGTH_SHORT).show();
+                }
+            }));
+        } else {
+            box.addView(makeMenuRow("🔍  Buscar coincidencia exacta (gratis)", cPrimary, new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    dlg.dismiss();
+                    showYouTubeCandidateSearchDialog(song);
+                }
+            }));
+            box.addView(makeMenuRow("▶  Buscar directo en YouTube", Color.parseColor("#EA4335"), new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    dlg.dismiss();
+                    YouTubeLinkHelper.openUrlInPreferredApp(MainActivity.this,
+                            YouTubeLinkHelper.buildSearchUrl(cleanQuery, false), false);
+                }
+            }));
+            box.addView(makeMenuRow("🎵  Buscar directo en YouTube Music", Color.parseColor("#FF5252"), new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    dlg.dismiss();
+                    YouTubeLinkHelper.openUrlInPreferredApp(MainActivity.this,
+                            YouTubeLinkHelper.buildSearchUrl(cleanQuery, true), true);
+                }
+            }));
+            box.addView(makeMenuRow("✎  Pegar enlace manual (YT o YT Music)", cText, new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    dlg.dismiss();
+                    showManualYouTubeLinkDialog(song, info);
+                }
+            }));
+            if (song.id > 0) {
+                if (info != null && info.notFound) {
+                    box.addView(makeMenuRow("↺  Quitar marca «No aparece»", cGreen, new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            if (db != null) db.deleteYouTubeLink(song.id);
+                            updatePlayerYtButton(song);
+                            dlg.dismiss();
+                            Toast.makeText(MainActivity.this, "Marca quitada ✓", Toast.LENGTH_SHORT).show();
+                        }
+                    }));
+                } else {
+                    box.addView(makeMenuRow("⊘  Marcar «No aparece en YouTube»", cTextMuted, new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            if (db != null) db.saveYouTubeLink(song.id, "", "", "", true);
+                            updatePlayerYtButton(song);
+                            dlg.dismiss();
+                            Toast.makeText(MainActivity.this, "Marcada como «No aparece» ✓", Toast.LENGTH_SHORT).show();
+                        }
+                    }));
+                }
+            }
+        }
+        showRoundedDialog(dlg, box);
+    }
+
+    private void showYouTubeCandidateSearchDialog(final Song song) {
+        final Dialog waitDlg = new Dialog(this);
+        waitDlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout wBox = new LinearLayout(this);
+        wBox.setOrientation(LinearLayout.VERTICAL);
+        wBox.setPadding(dp(20), dp(18), dp(20), dp(18));
+        wBox.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+        TextView wt = new TextView(this);
+        wt.setText("🔍 Buscando coincidencias en YouTube…");
+        wt.setTextSize(15);
+        wt.setTypeface(null, Typeface.BOLD);
+        wt.setTextColor(cText);
+        wBox.addView(wt);
+        TextView ws = new TextView(this);
+        ws.setText(YouTubeLinkHelper.buildCleanQuery(song.originalTitle, song.title, song.artist));
+        ws.setTextSize(12);
+        ws.setTextColor(cTextMuted);
+        ws.setPadding(0, dp(4), 0, 0);
+        wBox.addView(ws);
+        waitDlg.setContentView(wBox);
+        Window ww = waitDlg.getWindow();
+        if (ww != null) {
+            ww.setBackgroundDrawableResource(android.R.color.transparent);
+            ww.setLayout(Math.min(dp(340), getResources().getDisplayMetrics().widthPixels - dp(32)),
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        waitDlg.show();
+
+        YouTubeLinkHelper.findCandidatesAsync(song, new YouTubeLinkHelper.SearchCallback() {
+            @Override public void onResult(final List<YouTubeLinkHelper.Candidate> candidates, String errorMessage) {
+                try { waitDlg.dismiss(); } catch (Throwable ignored) {}
+                if (isFinishing()) return;
+                if (candidates == null || candidates.isEmpty()) {
+                    String msg = (errorMessage != null && !errorMessage.isEmpty())
+                            ? errorMessage
+                            : "No se encontró coincidencia exacta.";
+                    new AlertDialog.Builder(MainActivity.this)
+                            .setTitle("Sin coincidencia automática")
+                            .setMessage(msg)
+                            .setPositiveButton("Buscar en YouTube", new android.content.DialogInterface.OnClickListener() {
+                                @Override public void onClick(android.content.DialogInterface d, int w) {
+                                    YouTubeLinkHelper.openUrlInPreferredApp(MainActivity.this,
+                                            YouTubeLinkHelper.buildSearchUrl(
+                                                    YouTubeLinkHelper.buildCleanQuery(song.originalTitle, song.title, song.artist), false), false);
+                                }
+                            })
+                            .setNeutralButton("Pegar enlace", new android.content.DialogInterface.OnClickListener() {
+                                @Override public void onClick(android.content.DialogInterface d, int w) {
+                                    showManualYouTubeLinkDialog(song, db != null ? db.getYouTubeLink(song.id) : null);
+                                }
+                            })
+                            .setNegativeButton("Cerrar", null)
+                            .show();
+                    return;
+                }
+
+                String[] labels = new String[candidates.size()];
+                for (int i = 0; i < candidates.size(); i++) {
+                    YouTubeLinkHelper.Candidate c = candidates.get(i);
+                    String dur = c.getDurationLabel();
+                    String ch = c.channel.isEmpty() ? "" : " · " + c.channel;
+                    labels[i] = (i == 0 ? "★ " : "") + c.title + "\n" + (dur.isEmpty() ? "" : dur) + ch;
+                }
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("Elige la versión correcta (" + song.getFormattedDuration() + ")")
+                        .setItems(labels, new android.content.DialogInterface.OnClickListener() {
+                            @Override public void onClick(android.content.DialogInterface d, int which) {
+                                YouTubeLinkHelper.Candidate chosen = candidates.get(which);
+                                if (db != null && song.id > 0) {
+                                    db.saveYouTubeLink(song.id, chosen.videoId,
+                                            YouTubeLinkHelper.buildVideoUrl(chosen.videoId),
+                                            YouTubeLinkHelper.buildMusicUrl(chosen.videoId), false);
+                                }
+                                updatePlayerYtButton(song);
+                                Toast.makeText(MainActivity.this, "Enlace guardado ✓ (YouTube y YT Music)", Toast.LENGTH_SHORT).show();
+                                showYouTubeLinksDialog(song);
+                            }
+                        })
+                        .setNeutralButton("Pegar manual", new android.content.DialogInterface.OnClickListener() {
+                            @Override public void onClick(android.content.DialogInterface d, int w) {
+                                showManualYouTubeLinkDialog(song, db != null ? db.getYouTubeLink(song.id) : null);
+                            }
+                        })
+                        .setNegativeButton("Cancelar", null)
+                        .show();
+            }
+        });
+    }
+
+    private void showManualYouTubeLinkDialog(final Song song, LibraryDb.YtLinkInfo existing) {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(18), dp(20), dp(16));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView head = new TextView(this);
+        head.setText("✎ Pegar enlace de YouTube");
+        head.setTextSize(17);
+        head.setTypeface(null, Typeface.BOLD);
+        head.setTextColor(cText);
+        box.addView(head);
+
+        TextView tip = new TextView(this);
+        tip.setText("Pega un enlace de youtube.com, music.youtube.com, youtu.be, Shorts o el ID de 11 letras. Se generarán ambos enlaces (YouTube y YT Music).");
+        tip.setTextSize(12);
+        tip.setTextColor(cTextMuted);
+        tip.setPadding(0, dp(4), 0, dp(10));
+        box.addView(tip);
+
+        final EditText input = new EditText(this);
+        input.setHint("https://music.youtube.com/watch?v=...");
+        if (existing != null && existing.hasDirectLink()) {
+            String prev = !existing.ytmUrl.isEmpty() ? existing.ytmUrl : existing.getBestYouTubeUrl();
+            input.setText(prev);
+        }
+        input.setSingleLine(true);
+        input.setTextSize(14);
+        input.setTextColor(cText);
+        input.setHintTextColor(cTextMuted);
+        input.setPadding(dp(12), dp(10), dp(12), dp(10));
+        input.setBackground(roundRect(cSurfaceAlt, 12, cBorder, dp(1)));
+        box.addView(input, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView save = makeMenuRow("💾  Guardar enlace directo", Color.WHITE, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                String raw = input.getText().toString().trim();
+                String vid = YouTubeLinkHelper.extractVideoId(raw);
+                if (vid == null) {
+                    Toast.makeText(MainActivity.this, "Enlace no válido de YouTube / YT Music", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                hideKeyboard(input);
+                dlg.dismiss();
+                if (db != null && song.id > 0) {
+                    db.saveYouTubeLink(song.id, vid,
+                            YouTubeLinkHelper.buildVideoUrl(vid),
+                            YouTubeLinkHelper.buildMusicUrl(vid), false);
+                }
+                updatePlayerYtButton(song);
+                Toast.makeText(MainActivity.this, "Enlace guardado ✓", Toast.LENGTH_SHORT).show();
+            }
+        });
+        save.setGravity(Gravity.CENTER);
+        save.setBackground(roundRect(cPrimary, 14, 0, 0));
+        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sLp.topMargin = dp(12);
+        box.addView(save, sLp);
+
+        showRoundedDialog(dlg, box);
+    }
+
+    private void copyTextToClipboard(String label, String text) {
+        try {
+            android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(android.content.ClipData.newPlainText(label, text));
+                Toast.makeText(this, "Copiado al portapapeles ✓", Toast.LENGTH_SHORT).show();
+            }
+        } catch (Throwable ignored) {}
     }
 
     // ---- v4.1 / v4.2: Scroll inteligente, Videos (renombrar/borrar definitivo/miniaturas), Convertidor y Carpeta Segura ----
