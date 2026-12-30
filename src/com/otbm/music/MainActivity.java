@@ -148,6 +148,8 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     private int savedVideoScrollY = 0;
     private ScrollView activeVideoScrollView;
     private List<VideoItem> lastRenderedVideos = new ArrayList<>();
+    private int cachedVideoCount = -1;
+    private TextView exploreChipVideos;
 
     private Song pendingTagSong;
     private Mp3TagEditor.Tags pendingTagData;
@@ -1141,13 +1143,23 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                     CrashGuard.recordHandledError(MainActivity.this, "ScanThread", t);
                     tmp = new ArrayList<>();
                 }
+                int vCount = -1;
+                try {
+                    boolean canReadVideo = Build.VERSION.SDK_INT < 33
+                            || checkSelfPermission("android.permission.READ_MEDIA_VIDEO") == PackageManager.PERMISSION_GRANTED;
+                    if (canReadVideo) {
+                        vCount = VideoItem.scanAll(MainActivity.this).size();
+                    }
+                } catch (Throwable ignored) {}
                 final List<Song> scanned = tmp;
+                final int scannedVideoCount = vCount;
 
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
                         if (isFinishing() || isDestroyed()) return;
                         try {
+                            if (scannedVideoCount >= 0) cachedVideoCount = scannedVideoCount;
                             rawDeviceSongs = scanned;
                             Set<Long> deviceIds = new HashSet<>();
                             for (Song s : scanned) deviceIds.add(s.id);
@@ -1413,7 +1425,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         titleWrap.addView(appTitle);
 
         TextView verBadge = new TextView(this);
-        verBadge.setText("v4.8");
+        verBadge.setText("v4.9");
         verBadge.setTextSize(10);
         verBadge.setTypeface(null, Typeface.BOLD);
         verBadge.setTextColor(cGreen);
@@ -1445,23 +1457,40 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         titleRow.addView(sortBtn);
         page.addView(titleRow);
 
-        // Chips de biblioteca completa (Bloque 1)
+        // v4.9: Una sola fila limpia en el orden exacto pedido:
+        // Audio (N) · Videos (N) · Carpetas (N) · Herramientas
         LinearLayout modeRow = new LinearLayout(this);
         modeRow.setOrientation(LinearLayout.HORIZONTAL);
-        modeRow.setPadding(dp(16), dp(2), dp(16), dp(8));
+        modeRow.setGravity(Gravity.CENTER_VERTICAL);
+        modeRow.setPadding(dp(16), dp(2), dp(16), dp(10));
 
         addExploreModeChip(modeRow, "Audio (" + allSongs.size() + ")", MODE_AUDIO, false);
-        addExploreModeChip(modeRow, "Álbumes (" + albums.size() + ")", MODE_ALBUMS, true);
-        addExploreModeChip(modeRow, "Artistas (" + artists.size() + ")", MODE_ARTISTS, true);
-        addExploreModeChip(modeRow, "Géneros (" + genres.size() + ")", MODE_GENRES, true);
-        addExploreModeChip(modeRow, "Carpetas (" + folders.size() + ")", MODE_FOLDERS, true);
-        addExploreModeChip(modeRow, "SD / USB", MODE_STORAGE, true);
-        addExploreModeChip(modeRow, "Listas (" + playlists.size() + ")", MODE_PLAYLISTS, true);
-        addExploreModeChip(modeRow, "Historial", MODE_HISTORY, true);
-        addExploreModeChip(modeRow, "🌐 Red / Radio", MODE_NETWORK, true);
-        addExploreModeChip(modeRow, "🎬 Videos", MODE_VIDEOS, true);
 
-        TextView toolsChip = makeFilterChip("✨ Herramientas", false);
+        String videosLabel = cachedVideoCount >= 0 ? "Videos (" + cachedVideoCount + ")" : "Videos";
+        exploreChipVideos = makeFilterChip(videosLabel, exploreMode == MODE_VIDEOS);
+        LinearLayout.LayoutParams vidLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        vidLp.leftMargin = dp(8);
+        exploreChipVideos.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                exploreMode = MODE_VIDEOS;
+                selectedFolderName = null;
+                selectedGroupName = null;
+                selectedPlaylistId = -1;
+                selectedPlaylistName = null;
+                renderExploreTab();
+            }
+        });
+        modeRow.addView(exploreChipVideos, vidLp);
+
+        addExploreModeChip(modeRow, "Carpetas (" + folders.size() + ")", MODE_FOLDERS, true);
+
+        boolean inToolsSubView = (exploreMode == MODE_ALBUMS || exploreMode == MODE_ARTISTS
+                || exploreMode == MODE_GENRES || exploreMode == MODE_STORAGE
+                || exploreMode == MODE_PLAYLISTS || exploreMode == MODE_HISTORY
+                || exploreMode == MODE_NETWORK);
+        TextView toolsChip = makeFilterChip("Herramientas", inToolsSubView);
         LinearLayout.LayoutParams tlLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         tlLp.leftMargin = dp(8);
@@ -1470,125 +1499,48 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         });
         modeRow.addView(toolsChip, tlLp);
 
-        exploreChipMarked = makeFilterChip("Marcadas (" + markedIds.size() + ")", false);
-        LinearLayout.LayoutParams cmLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cmLp.leftMargin = dp(8);
-        exploreChipMarked.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                switchTab(TAB_MARKED);
-            }
-        });
-        modeRow.addView(exploreChipMarked, cmLp);
-
-        if (!hiddenIds.isEmpty()) {
-            TextView chipHidden = makeFilterChip("Ocultas (" + hiddenIds.size() + ")", false);
-            LinearLayout.LayoutParams chLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            chLp.leftMargin = dp(8);
-            chipHidden.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    showHiddenSongsDialog();
-                }
-            });
-            modeRow.addView(chipHidden, chLp);
-        }
+        exploreChipMarked = null;
 
         HorizontalScrollView chipScroll = new HorizontalScrollView(this);
         chipScroll.setHorizontalScrollBarEnabled(false);
         chipScroll.addView(modeRow);
         page.addView(chipScroll);
 
-        // v3.9 / v4.0 / v4.1 / v4.4 / v4.6: Accesos rápidos a la vista (sin esconder tus funciones estrella)
-        LinearLayout quickRow = new LinearLayout(this);
-        quickRow.setOrientation(LinearLayout.HORIZONTAL);
-        quickRow.setPadding(dp(16), 0, dp(16), dp(8));
+        // Si el usuario abrió una vista secundaria desde Herramientas, mostrar un regreso claro
+        if (inToolsSubView) {
+            String subName = exploreMode == MODE_ALBUMS ? "Álbumes"
+                    : exploreMode == MODE_ARTISTS ? "Artistas"
+                    : exploreMode == MODE_GENRES ? "Géneros"
+                    : exploreMode == MODE_STORAGE ? "SD / USB"
+                    : exploreMode == MODE_PLAYLISTS ? "Listas"
+                    : exploreMode == MODE_HISTORY ? "Historial"
+                    : "Red / Radio";
+            LinearLayout subNav = new LinearLayout(this);
+            subNav.setOrientation(LinearLayout.HORIZONTAL);
+            subNav.setGravity(Gravity.CENTER_VERTICAL);
+            subNav.setPadding(dp(16), 0, dp(16), dp(8));
 
-        TextView qBloc = makeQuickActionPill("📓 Bloc", cPrimarySoft, cPrimary);
-        qBloc.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { showLyricsNotepadDialog(); }
-        });
-        quickRow.addView(qBloc, makeQuickLp(dp(7)));
-
-        TextView qYt = makeQuickActionPill("▶ YT / YTM", Color.parseColor("#B3261E"), Color.WHITE);
-        qYt.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                Song cur = musicService != null ? musicService.getCurrentSong() : null;
-                if (cur != null) {
-                    showYouTubeLinksDialog(cur);
-                } else {
-                    Toast.makeText(MainActivity.this, "Reproduce una canción primero o toca ⋮ → YouTube / YT Music", Toast.LENGTH_LONG).show();
+            TextView backToAudio = makeSmallPill("← Volver a Audio", cSurfaceAlt, cPrimary);
+            backToAudio.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    exploreMode = MODE_AUDIO;
+                    selectedFolderName = null;
+                    selectedGroupName = null;
+                    selectedPlaylistId = -1;
+                    selectedPlaylistName = null;
+                    renderExploreTab();
                 }
-            }
-        });
-        quickRow.addView(qYt, makeQuickLp(dp(7)));
+            });
+            subNav.addView(backToAudio);
 
-        TextView qVault = makeQuickActionPill("🔒 Segura", Color.parseColor("#3B2D1F"), Color.parseColor("#FDD663"));
-        qVault.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { openSafeVaultDialog(); }
-        });
-        quickRow.addView(qVault, makeQuickLp(dp(7)));
-
-        TextView qConv = makeQuickActionPill("🔄 Convertir", Color.parseColor("#1D3D2B"), Color.parseColor("#81C995"));
-        qConv.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { showAudioConverterPickerDialog(); }
-        });
-        quickRow.addView(qConv, makeQuickLp(dp(7)));
-
-        TextView qQueues = makeQuickActionPill("📚 Colas", cPrimarySoft, cPrimary);
-        qQueues.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { showMultiQueueDialog(); }
-        });
-        quickRow.addView(qQueues, makeQuickLp(dp(7)));
-
-        TextView qPeq = makeQuickActionPill("🎛 PEQ / AutoEq", Color.parseColor("#1D3D2B"), Color.parseColor("#81C995"));
-        qPeq.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { showParametricEqDialog(); }
-        });
-        quickRow.addView(qPeq, makeQuickLp(dp(7)));
-
-        TextView qDj = makeQuickActionPill("🎧 Modo DJ", cSurfaceAlt, cText);
-        qDj.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { openDjModeDialog(); }
-        });
-        quickRow.addView(qDj, makeQuickLp(dp(7)));
-
-        TextView qSmart = makeQuickActionPill("🧠 Inteligentes", cPrimarySoft, cPrimary);
-        qSmart.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { showSmartPlaylistsDialog(); }
-        });
-        quickRow.addView(qSmart, makeQuickLp(dp(7)));
-
-        TextView qStats = makeQuickActionPill("📊 Stats", cSurfaceAlt, cText);
-        qStats.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { showListeningStatsDialog(0); }
-        });
-        quickRow.addView(qStats, makeQuickLp(dp(7)));
-
-        TextView qBackup = makeQuickActionPill("♻ Copia", cSurfaceAlt, cText);
-        qBackup.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { showAutoBackupDialog(); }
-        });
-        quickRow.addView(qBackup, makeQuickLp(dp(7)));
-
-        TextView qLyrics = makeQuickActionPill("📝 Letras", cSurfaceAlt, cText);
-        qLyrics.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                if (musicService != null && musicService.getCurrentSong() != null) {
-                    showLyricsDialog(musicService.getCurrentSong());
-                } else {
-                    Toast.makeText(MainActivity.this, "Reproduce una canción primero", Toast.LENGTH_SHORT).show();
-                }
-            }
-        });
-        quickRow.addView(qLyrics, makeQuickLp(0));
-
-        HorizontalScrollView quickScroll = new HorizontalScrollView(this);
-        quickScroll.setHorizontalScrollBarEnabled(false);
-        quickScroll.addView(quickRow);
-        page.addView(quickScroll);
+            TextView subLabel = new TextView(this);
+            subLabel.setText("  ·  " + subName);
+            subLabel.setTextSize(13);
+            subLabel.setTypeface(null, Typeface.BOLD);
+            subLabel.setTextColor(cTextMuted);
+            subNav.addView(subLabel);
+            page.addView(subNav);
+        }
 
         // Barra superior para modos especiales (Listas / Historial / SD-USB / Subvistas)
         final List<Song> currentSongList = getDisplayedExploreSongs();
@@ -8059,6 +8011,10 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             });
         }
         lastRenderedVideos = new ArrayList<>(videos);
+        cachedVideoCount = videos.size();
+        if (exploreChipVideos != null) {
+            exploreChipVideos.setText("Videos (" + cachedVideoCount + ")");
+        }
 
         LinearLayout hdrRow = new LinearLayout(this);
         hdrRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -8438,7 +8394,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 updatePlayerDialogContent();
             }
         }));
-        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v4.8)", cText, new View.OnClickListener() {
+        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v4.9)", cText, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 dlg.dismiss();
                 showAboutChangelogDialog();
@@ -8704,7 +8660,12 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     }
 
     private void showAboutChangelogDialog() {
-        String log = "v4.8 — Anti-cierre al arrancar y Detector de fallos\n"
+        String log = "v4.9 — Pantalla Explorar ultralimpia\n"
+                + "• Una sola fila clara y en el orden exacto que pediste: «Audio (N)» · «Videos (N)» · «Carpetas (N)» · «Herramientas» (con la cantidad real al lado de cada uno).\n"
+                + "• Se quitó la segunda fila de botones y los demás chips de la portada para que se vea limpia y rápida como Files.\n"
+                + "• Todo lo que se movió quedó reunido y ordenado en 3 secciones dentro de «Herramientas» (Biblioteca y vistas, Letras y accesos rápidos, y Organización y utilidades). No se eliminó ni una sola función.\n"
+                + "• Al entrar a una vista secundaria desde Herramientas aparece un botón «← Volver a Audio» para regresar con un toque.\n\n"
+                + "v4.8 — Anti-cierre al arrancar y Detector de fallos\n"
                 + "• Blindaje total del arranque tras reiniciar el teléfono: protege startService(), bindService(), LibraryDb.syncSongs(), MusicScanner, MediaSession, MediaPlayer, efectos de audio (EQ, BassBoost, Virtualizer, Reverb, Loudness, DynamicsProcessing) y el widget contra errores del sistema.\n"
                 + "• Reintento automático de escaneo si MediaStore aún está indexando archivos recién encendido el equipo (2,5 s).\n"
                 + "• Evita arrancar LibVLC nativo silenciosamente al abrir la app (se carga en tu segundo exacto justo cuando tocas Play).\n"
@@ -9024,7 +8985,26 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         } catch (Exception ignored) {}
     }
 
-    // ---- v2.10: Herramientas únicas de organización + Editor real de etiquetas/portada MP3 ----
+    // ---- v2.10 / v4.9: Centro único «Herramientas» con todas las vistas y utilidades ----
+    private TextView makeToolsSectionHeader(String label, boolean topGap) {
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextSize(11);
+        tv.setTypeface(null, Typeface.BOLD);
+        tv.setTextColor(cTextMuted);
+        tv.setPadding(dp(4), topGap ? dp(12) : dp(2), dp(4), dp(4));
+        return tv;
+    }
+
+    private void openExploreSubMode(int mode) {
+        exploreMode = mode;
+        selectedFolderName = null;
+        selectedGroupName = null;
+        selectedPlaylistId = -1;
+        selectedPlaylistName = null;
+        renderExploreTab();
+    }
+
     private void showToolsHubDialog() {
         final Dialog dlg = new Dialog(this);
         dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -9034,25 +9014,77 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
 
         TextView t = new TextView(this);
-        t.setText("✨ Herramientas inteligentes");
+        t.setText("Herramientas");
         t.setTextSize(18);
         t.setTypeface(null, Typeface.BOLD);
         t.setTextColor(cText);
         box.addView(t);
 
         TextView sub = new TextView(this);
-        sub.setText("Ordena, limpia y protege tu música sin instalar otras apps.");
+        sub.setText("Todas las vistas extra, letras y utilidades reunidas en un solo lugar.");
         sub.setTextSize(12);
         sub.setTextColor(cTextMuted);
-        sub.setPadding(0, dp(3), 0, dp(12));
+        sub.setPadding(0, dp(3), 0, dp(10));
         box.addView(sub);
 
         ScrollView sv = new ScrollView(this);
         LinearLayout menu = new LinearLayout(this);
         menu.setOrientation(LinearLayout.VERTICAL);
 
+        // Sección 1: Biblioteca y vistas movidas desde Explorar
+        menu.addView(makeToolsSectionHeader("BIBLIOTECA Y VISTAS", false));
+        menu.addView(makeMenuRow("💿  Álbumes (" + albums.size() + ")", cText, new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); openExploreSubMode(MODE_ALBUMS); }
+        }));
+        menu.addView(makeMenuRow("🎤  Artistas (" + artists.size() + ")", cText, new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); openExploreSubMode(MODE_ARTISTS); }
+        }));
+        menu.addView(makeMenuRow("🎼  Géneros (" + genres.size() + ")", cText, new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); openExploreSubMode(MODE_GENRES); }
+        }));
+        menu.addView(makeMenuRow("💾  SD / USB", cText, new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); openExploreSubMode(MODE_STORAGE); }
+        }));
+        menu.addView(makeMenuRow("📋  Listas (" + playlists.size() + ")", cText, new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); openExploreSubMode(MODE_PLAYLISTS); }
+        }));
+        menu.addView(makeMenuRow("🕘  Historial", cText, new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); openExploreSubMode(MODE_HISTORY); }
+        }));
+        menu.addView(makeMenuRow("🌐  Red / Radio", cPrimary, new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); openExploreSubMode(MODE_NETWORK); }
+        }));
+        if (!hiddenIds.isEmpty()) {
+            menu.addView(makeMenuRow("👁  Canciones ocultas (" + hiddenIds.size() + ")", cTextMuted, new View.OnClickListener() {
+                @Override public void onClick(View v) { dlg.dismiss(); showHiddenSongsDialog(); }
+            }));
+        }
+
+        // Sección 2: Accesos rápidos movidos desde la 2.ª fila
+        menu.addView(makeToolsSectionHeader("LETRAS Y ACCESOS RÁPIDOS", true));
         menu.addView(makeMenuRow("📓  Bloc de notas de letras (autoguardado + sincronizar)", cPrimary, new View.OnClickListener() {
             @Override public void onClick(View v) { dlg.dismiss(); showLyricsNotepadDialog(); }
+        }));
+        menu.addView(makeMenuRow("📝  Letras sincronizadas (canción actual)", cGreen, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                if (musicService != null && musicService.getCurrentSong() != null) {
+                    showLyricsDialog(musicService.getCurrentSong());
+                } else {
+                    Toast.makeText(MainActivity.this, "Reproduce una canción primero", Toast.LENGTH_SHORT).show();
+                }
+            }
+        }));
+        menu.addView(makeMenuRow("▶  YouTube / YT Music (canción actual)", Color.parseColor("#D93025"), new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                Song cur = musicService != null ? musicService.getCurrentSong() : null;
+                if (cur != null) {
+                    showYouTubeLinksDialog(cur);
+                } else {
+                    Toast.makeText(MainActivity.this, "Reproduce una canción primero o toca ⋮ → YouTube / YT Music", Toast.LENGTH_LONG).show();
+                }
+            }
         }));
         menu.addView(makeMenuRow("🔒  Carpeta Segura con clave (audios y videos)", Color.parseColor("#E37400"), new View.OnClickListener() {
             @Override public void onClick(View v) { dlg.dismiss(); openSafeVaultDialog(); }
@@ -9078,6 +9110,9 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         menu.addView(makeMenuRow("♻  Copia automática (1 toque)", cPrimary, new View.OnClickListener() {
             @Override public void onClick(View v) { dlg.dismiss(); showAutoBackupDialog(); }
         }));
+
+        // Sección 3: Organización y utilidades
+        menu.addView(makeToolsSectionHeader("ORGANIZACIÓN Y UTILIDADES", true));
         menu.addView(makeMenuRow("👯  Buscar canciones duplicadas", cPrimary, new View.OnClickListener() {
             @Override public void onClick(View v) { dlg.dismiss(); showDuplicatesDialog(); }
         }));
@@ -9123,7 +9158,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         }));
 
         sv.addView(menu);
-        int maxH = Math.min((int) (getResources().getDisplayMetrics().heightPixels * 0.62f), dp(460));
+        int maxH = Math.min((int) (getResources().getDisplayMetrics().heightPixels * 0.64f), dp(480));
         box.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxH));
 
         TextView close = new TextView(this);
