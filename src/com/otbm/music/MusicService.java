@@ -176,36 +176,64 @@ public class MusicService extends Service implements
     @Override
     public void onCreate() {
         super.onCreate();
+        CrashGuard.install(this);
         prefs = new Prefs(this);
         db = LibraryDb.get(this);
-        audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-        createNotificationChannel();
+        try {
+            audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        } catch (Throwable t) {
+            CrashGuard.recordHandledError(this, "Service", t);
+        }
+        try {
+            createNotificationChannel();
+        } catch (Throwable t) {
+            CrashGuard.recordHandledError(this, "NotifCh", t);
+        }
 
         try {
-            registerReceiver(noisyReceiver, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(noisyReceiver, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(noisyReceiver, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
+            }
             noisyRegistered = true;
-        } catch (Exception ignored) {}
+        } catch (Throwable t) {
+            CrashGuard.recordHandledError(this, "Receiver", t);
+        }
 
         try {
             IntentFilter outFilter = new IntentFilter();
             outFilter.addAction(Intent.ACTION_HEADSET_PLUG);
             outFilter.addAction(BluetoothDevice.ACTION_ACL_CONNECTED);
             outFilter.addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED);
-            registerReceiver(outputChangeReceiver, outFilter);
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(outputChangeReceiver, outFilter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(outputChangeReceiver, outFilter);
+            }
             outputReceiverRegistered = true;
-        } catch (Exception ignored) {}
-        lastOutputKey = getCurrentOutputKey();
+        } catch (Throwable t) {
+            CrashGuard.recordHandledError(this, "Receiver", t);
+        }
+        try {
+            lastOutputKey = getCurrentOutputKey();
+        } catch (Throwable ignored) {}
 
-        mediaSession = new MediaSession(this, "OnlyTheBestMusic");
-        mediaSession.setCallback(new MediaSession.Callback() {
-            @Override public void onPlay() { resume(); }
-            @Override public void onPause() { pause(); }
-            @Override public void onSkipToNext() { playNext(false); }
-            @Override public void onSkipToPrevious() { playPrevious(); }
-            @Override public void onStop() { pause(); }
-            @Override public void onSeekTo(long pos) { seekTo((int) pos); }
-        });
-        mediaSession.setActive(true);
+        try {
+            mediaSession = new MediaSession(this, "OnlyTheBestMusic");
+            mediaSession.setCallback(new MediaSession.Callback() {
+                @Override public void onPlay() { resume(); }
+                @Override public void onPause() { pause(); }
+                @Override public void onSkipToNext() { playNext(false); }
+                @Override public void onSkipToPrevious() { playPrevious(); }
+                @Override public void onStop() { pause(); }
+                @Override public void onSeekTo(long pos) { seekTo((int) pos); }
+            });
+            mediaSession.setActive(true);
+        } catch (Throwable t) {
+            mediaSession = null;
+            CrashGuard.recordHandledError(this, "MediaSession", t);
+        }
 
         vlcBridge = new VlcAudioBridge(this, new VlcAudioBridge.Listener() {
             @Override
@@ -248,29 +276,50 @@ public class MusicService extends Service implements
             }
         });
 
-        initPlayer();
-        checkAudioOutputProfile(false);
+        try {
+            initPlayer();
+        } catch (Throwable t) {
+            CrashGuard.recordHandledError(this, "InitPlayer", t);
+        }
+        try {
+            checkAudioOutputProfile(false);
+        } catch (Throwable t) {
+            CrashGuard.recordHandledError(this, "OutputProf", t);
+        }
         handler.postDelayed(monitorTask, 200);
     }
 
     private MediaPlayer createConfiguredPlayer() {
         MediaPlayer mp = new MediaPlayer();
-        mp.setWakeMode(getApplicationContext(), PowerManager.PARTIAL_WAKE_LOCK);
-        mp.setAudioAttributes(new AudioAttributes.Builder()
-                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .build());
+        try {
+            mp.setWakeMode(getApplicationContext(), PowerManager.PARTIAL_WAKE_LOCK);
+        } catch (Throwable ignored) {}
+        try {
+            mp.setAudioAttributes(new AudioAttributes.Builder()
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .build());
+        } catch (Throwable ignored) {}
         return mp;
     }
 
     private void initPlayer() {
         releaseNextPlayer();
         releasePlayerAndFx();
-        player = createConfiguredPlayer();
-        player.setOnPreparedListener(this);
-        player.setOnCompletionListener(this);
-        player.setOnErrorListener(this);
-        attachAudioEffects(player.getAudioSessionId());
+        try {
+            player = createConfiguredPlayer();
+            player.setOnPreparedListener(this);
+            player.setOnCompletionListener(this);
+            player.setOnErrorListener(this);
+            int sid = player.getAudioSessionId();
+            if (sid != 0) {
+                attachAudioEffects(sid);
+            }
+        } catch (Throwable t) {
+            CrashGuard.recordHandledError(this, "InitPlayer", t);
+            try { if (player != null) player.release(); } catch (Throwable ignored) {}
+            player = null;
+        }
     }
 
     private void releaseNextPlayer() {
@@ -278,10 +327,10 @@ public class MusicService extends Service implements
         nextPlayerReady = false;
         nextPreparedIndex = -1;
         if (player != null) {
-            try { player.setNextMediaPlayer(null); } catch (Exception ignored) {}
+            try { player.setNextMediaPlayer(null); } catch (Throwable ignored) {}
         }
         if (nextPlayer != null) {
-            try { nextPlayer.release(); } catch (Exception ignored) {}
+            try { nextPlayer.release(); } catch (Throwable ignored) {}
             nextPlayer = null;
         }
     }
@@ -305,8 +354,9 @@ public class MusicService extends Service implements
                 }
             }
             equalizer.setEnabled(prefs.isEqEnabled());
-        } catch (Exception ignored) {
+        } catch (Throwable t) {
             equalizer = null;
+            CrashGuard.recordHandledError(this, "AudioFX", t);
         }
 
         try {
@@ -315,7 +365,7 @@ public class MusicService extends Service implements
                 bassBoost.setStrength((short) prefs.getBassBoost());
             }
             bassBoost.setEnabled(prefs.isEqEnabled());
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
             bassBoost = null;
         }
 
@@ -325,7 +375,7 @@ public class MusicService extends Service implements
                 virtualizer.setStrength((short) prefs.getVirtualizer());
             }
             virtualizer.setEnabled(prefs.isEqEnabled() && prefs.getVirtualizer() > 0);
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
             virtualizer = null;
         }
 
@@ -338,9 +388,9 @@ public class MusicService extends Service implements
                 try {
                     player.attachAuxEffect(presetReverb.getId());
                     player.setAuxEffectSendLevel(0.6f);
-                } catch (Exception ignored) {}
+                } catch (Throwable ignored) {}
             }
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
             presetReverb = null;
         }
 
@@ -349,7 +399,7 @@ public class MusicService extends Service implements
             int gain = prefs.getLoudnessGainMb();
             loudnessEnhancer.setTargetGain(gain);
             loudnessEnhancer.setEnabled(prefs.isEqEnabled() && gain > 0);
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
             loudnessEnhancer = null;
         }
 
@@ -367,8 +417,9 @@ public class MusicService extends Service implements
                         true, true, 0, 1.0f, 60.0f, 10.0f, -1.5f, 0.0f);
                 dynamicsProcessing.setLimiterAllChannelsTo(lim);
                 apply10BandToDsp();
-            } catch (Exception ignored) {
+            } catch (Throwable t) {
                 dynamicsProcessing = null;
+                CrashGuard.recordHandledError(this, "DSP", t);
             }
         }
     }
@@ -450,13 +501,17 @@ public class MusicService extends Service implements
     }
 
     private void updateWidget() {
-        Song s = getCurrentSong();
-        if (s == null) {
-            MusicWidgetProvider.updateAll(this, "Only The Best Music", "Toca para abrir tu música", false);
-        } else {
-            boolean playing = isPlaying();
-            String sub = (playing ? "● Sonando · " : "⏸ En pausa · ") + s.artist;
-            MusicWidgetProvider.updateAll(this, s.title, sub, playing, s);
+        try {
+            Song s = getCurrentSong();
+            if (s == null) {
+                MusicWidgetProvider.updateAll(this, "Only The Best Music", "Toca para abrir tu música", false);
+            } else {
+                boolean playing = isPlaying();
+                String sub = (playing ? "● Sonando · " : "⏸ En pausa · ") + s.artist;
+                MusicWidgetProvider.updateAll(this, s.title, sub, playing, s);
+            }
+        } catch (Throwable t) {
+            CrashGuard.recordHandledError(this, "Widget", t);
         }
     }
 
@@ -809,32 +864,37 @@ public class MusicService extends Service implements
     }
 
     public boolean restoreLastSession(Map<Long, Song> songById) {
-        if (getCurrentSong() != null || songById == null || songById.isEmpty()) return false;
-        long lastId = prefs.getLastSongId();
-        if (lastId < 0 || !songById.containsKey(lastId)) return false;
+        try {
+            if (getCurrentSong() != null || songById == null || songById.isEmpty()) return false;
+            long lastId = prefs.getLastSongId();
+            if (lastId < 0 || !songById.containsKey(lastId)) return false;
 
-        List<Song> restoredQueue = new ArrayList<>();
-        for (Long id : prefs.loadLastQueueIds()) {
-            Song s = songById.get(id);
-            if (s != null) restoredQueue.add(s);
-        }
-        if (restoredQueue.isEmpty()) restoredQueue.add(songById.get(lastId));
-
-        int idx = 0;
-        for (int i = 0; i < restoredQueue.size(); i++) {
-            if (restoredQueue.get(i).id == lastId) {
-                idx = i;
-                break;
+            List<Song> restoredQueue = new ArrayList<>();
+            for (Long id : prefs.loadLastQueueIds()) {
+                Song s = songById.get(id);
+                if (s != null) restoredQueue.add(s);
             }
-        }
-        Song target = restoredQueue.get(idx);
-        long savedPos = target.lastPosMs > 0 ? target.lastPosMs : db.getSongPosition(target.id);
-        int startPos = (target.durationMs > 0 && savedPos < target.durationMs - 4000) ? (int) savedPos : 0;
+            if (restoredQueue.isEmpty()) restoredQueue.add(songById.get(lastId));
 
-        queue = restoredQueue;
-        currentIndex = idx;
-        startCurrentSong(startPos, false);
-        return true;
+            int idx = 0;
+            for (int i = 0; i < restoredQueue.size(); i++) {
+                if (restoredQueue.get(i).id == lastId) {
+                    idx = i;
+                    break;
+                }
+            }
+            Song target = restoredQueue.get(idx);
+            long savedPos = target.lastPosMs > 0 ? target.lastPosMs : db.getSongPosition(target.id);
+            int startPos = (target.durationMs > 0 && savedPos < target.durationMs - 4000) ? (int) savedPos : 0;
+
+            queue = restoredQueue;
+            currentIndex = idx;
+            startCurrentSong(startPos, false);
+            return true;
+        } catch (Throwable t) {
+            CrashGuard.recordHandledError(this, "Restore", t);
+            return false;
+        }
     }
 
     public void syncQueueWithoutInterrupt(List<Song> newQueue) {
@@ -877,7 +937,7 @@ public class MusicService extends Service implements
                     : (player != null ? player.getCurrentPosition() : 0);
             cur.lastPosMs = pos;
             db.updateSongPosition(cur.id, pos);
-        } catch (Exception ignored) {}
+        } catch (Throwable ignored) {}
     }
 
     private void startCurrentSong(int startPosMs, boolean autoStart) {
@@ -896,6 +956,15 @@ public class MusicService extends Service implements
         applyAutoEqProfileForSong(song);
 
         boolean shouldUseVlc = prefs.isForceLibVlc() || !song.isNativeAndroidCodec();
+        if (shouldUseVlc && !autoStart) {
+            // Evita arrancar LibVLC nativo silenciosamente al abrir la app tras reiniciar el teléfono;
+            // se preparará en el segundo guardado justo cuando el usuario toque Play.
+            useVlcForCurrent = true;
+            isPrepared = false;
+            isPlayingNow = false;
+            notifyListeners();
+            return;
+        }
         if (shouldUseVlc && tryStartWithLibVlc(song, startPosMs, autoStart)) {
             return;
         }
@@ -1159,7 +1228,7 @@ public class MusicService extends Service implements
             notifyListeners();
         } else if (!queue.isEmpty()) {
             if (currentIndex < 0) currentIndex = 0;
-            startCurrentSong(0, true);
+            startCurrentSong(Math.max(0, pendingSeekMs), true);
         }
     }
 
@@ -2086,11 +2155,11 @@ public class MusicService extends Service implements
         releaseNextPlayer();
         releasePlayerAndFx();
         if (mediaSession != null) {
-            mediaSession.release();
+            try { mediaSession.release(); } catch (Throwable ignored) {}
             mediaSession = null;
         }
         if (audioManager != null && focusRequest != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            audioManager.abandonAudioFocusRequest(focusRequest);
+            try { audioManager.abandonAudioFocusRequest(focusRequest); } catch (Throwable ignored) {}
         }
         super.onDestroy();
     }

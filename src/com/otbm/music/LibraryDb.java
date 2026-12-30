@@ -185,7 +185,15 @@ public class LibraryDb extends SQLiteOpenHelper {
      * la posición guardada (last_pos_ms), play_count y last_played_at.
      */
     public void syncSongs(List<Song> scanned) {
-        SQLiteDatabase db = getWritableDatabase();
+        if (scanned == null) return;
+        SQLiteDatabase db = null;
+        try {
+            db = getWritableDatabase();
+        } catch (Throwable ignored) {
+            return;
+        }
+        if (db == null) return;
+
         Map<Long, long[]> stats = new HashMap<>();
         Cursor c = null;
         try {
@@ -193,14 +201,19 @@ public class LibraryDb extends SQLiteOpenHelper {
             while (c.moveToNext()) {
                 stats.put(c.getLong(0), new long[]{c.getLong(1), c.getInt(2), c.getLong(3)});
             }
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         } finally {
-            if (c != null) c.close();
+            if (c != null) {
+                try { c.close(); } catch (Throwable ignored) {}
+            }
         }
 
-        db.beginTransaction();
+        boolean inTx = false;
         try {
+            db.beginTransaction();
+            inTx = true;
             for (Song s : scanned) {
+                if (s == null) continue;
                 long[] st = stats.get(s.id);
                 if (st != null) {
                     s.lastPosMs = st[0];
@@ -228,17 +241,19 @@ public class LibraryDb extends SQLiteOpenHelper {
                 db.insertWithOnConflict("songs", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
             }
             db.setTransactionSuccessful();
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         } finally {
-            db.endTransaction();
+            if (inTx) {
+                try { db.endTransaction(); } catch (Throwable ignored) {}
+            }
         }
     }
 
     public List<Song> loadCachedSongs() {
         List<Song> list = new ArrayList<>();
-        SQLiteDatabase db = getReadableDatabase();
         Cursor c = null;
         try {
+            SQLiteDatabase db = getReadableDatabase();
             c = db.rawQuery("SELECT id, original_title, title, artist, album, genre, album_id, "
                     + "folder, rel_path, path, uri, duration_ms, size_bytes, date_added, "
                     + "last_pos_ms, play_count, last_played_at FROM songs", null);
@@ -258,9 +273,11 @@ public class LibraryDb extends SQLiteOpenHelper {
                 s.lastPlayedAt = c.getLong(16);
                 list.add(s);
             }
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         } finally {
-            if (c != null) c.close();
+            if (c != null) {
+                try { c.close(); } catch (Throwable ignored) {}
+            }
         }
         return list;
     }

@@ -299,20 +299,47 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        prefs = new Prefs(this);
-        db = LibraryDb.get(this);
-        markedIds = prefs.loadMarkedIds();
-        hiddenIds = prefs.loadHiddenIds();
-        playlists = db.loadPlaylists();
+        CrashGuard.install(this);
+        try {
+            prefs = new Prefs(this);
+        } catch (Throwable t) {
+            CrashGuard.recordHandledError(this, "Prefs", t);
+        }
+        try {
+            db = LibraryDb.get(this);
+            markedIds = prefs != null ? prefs.loadMarkedIds() : new ArrayList<Long>();
+            hiddenIds = prefs != null ? prefs.loadHiddenIds() : new ArrayList<Long>();
+            playlists = db != null ? db.loadPlaylists() : new ArrayList<LibraryDb.PlaylistInfo>();
+        } catch (Throwable t) {
+            CrashGuard.recordHandledError(this, "StartupDB", t);
+            if (markedIds == null) markedIds = new ArrayList<>();
+            if (hiddenIds == null) hiddenIds = new ArrayList<>();
+            if (playlists == null) playlists = new ArrayList<>();
+        }
         applyPalette();
 
         Intent serviceIntent = new Intent(this, MusicService.class);
-        startService(serviceIntent);
-        bindService(serviceIntent, conn, Context.BIND_AUTO_CREATE);
+        try {
+            startService(serviceIntent);
+        } catch (Throwable t) {
+            CrashGuard.recordHandledError(this, "StartSvc", t);
+        }
+        try {
+            bindService(serviceIntent, conn, Context.BIND_AUTO_CREATE);
+        } catch (Throwable t) {
+            CrashGuard.recordHandledError(this, "BindSvc", t);
+        }
 
         buildShell();
         handleIncomingAudioIntent(getIntent());
         checkPermissionsAndLoad();
+        uiHandler.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (!isFinishing() && !isDestroyed()) {
+                    checkAndShowLastCrashDialog();
+                }
+            }
+        }, 650);
     }
 
     @Override
@@ -375,14 +402,28 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     }
 
     private void tryRestoreSessionIfReady() {
-        if (playPendingExternalAudioIfAny()) {
+        try {
+            if (playPendingExternalAudioIfAny()) {
+                sessionRestoredOnce = true;
+                return;
+            }
+            if (sessionRestoredOnce || musicService == null || songById.isEmpty()) return;
             sessionRestoredOnce = true;
-            return;
-        }
-        if (sessionRestoredOnce || musicService == null || songById.isEmpty()) return;
-        sessionRestoredOnce = true;
-        if (musicService.getCurrentSong() == null) {
-            musicService.restoreLastSession(songById);
+            if (musicService.getCurrentSong() == null) {
+                uiHandler.postDelayed(new Runnable() {
+                    @Override public void run() {
+                        try {
+                            if (musicService != null && musicService.getCurrentSong() == null && !songById.isEmpty()) {
+                                musicService.restoreLastSession(songById);
+                            }
+                        } catch (Throwable t) {
+                            CrashGuard.recordHandledError(MainActivity.this, "Restore", t);
+                        }
+                    }
+                }, 350);
+            }
+        } catch (Throwable t) {
+            CrashGuard.recordHandledError(this, "Restore", t);
         }
     }
 
@@ -1082,31 +1123,61 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         contentFrame.addView(box);
     }
 
+    private boolean bootRetryScheduled = false;
+
     private void loadSongsFromDevice() {
-        BackupManager.maybeRunDailyAutoBackup(this, prefs, db);
+        try {
+            BackupManager.maybeRunDailyAutoBackup(this, prefs, db);
+        } catch (Throwable t) {
+            CrashGuard.recordHandledError(this, "Backup", t);
+        }
         new Thread(new Runnable() {
             @Override
             public void run() {
-                final List<Song> scanned = MusicScanner.scanAllSongs(MainActivity.this, prefs.getSortMode());
+                List<Song> tmp;
+                try {
+                    tmp = MusicScanner.scanAllSongs(MainActivity.this, prefs != null ? prefs.getSortMode() : Prefs.SORT_NAME);
+                } catch (Throwable t) {
+                    CrashGuard.recordHandledError(MainActivity.this, "ScanThread", t);
+                    tmp = new ArrayList<>();
+                }
+                final List<Song> scanned = tmp;
 
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
-                        rawDeviceSongs = scanned;
-                        Set<Long> deviceIds = new HashSet<>();
-                        for (Song s : scanned) deviceIds.add(s.id);
+                        if (isFinishing() || isDestroyed()) return;
+                        try {
+                            rawDeviceSongs = scanned;
+                            Set<Long> deviceIds = new HashSet<>();
+                            for (Song s : scanned) deviceIds.add(s.id);
 
-                        // Conserva solo IDs ocultos que siguen existiendo en el teléfono
-                        List<Long> validHidden = new ArrayList<>();
-                        for (Long id : hiddenIds) {
-                            if (deviceIds.contains(id)) validHidden.add(id);
-                        }
-                        if (validHidden.size() != hiddenIds.size()) {
-                            hiddenIds = validHidden;
-                            prefs.saveHiddenIds(hiddenIds);
-                        }
+                            // Conserva solo IDs ocultos que siguen existiendo en el teléfono
+                            List<Long> validHidden = new ArrayList<>();
+                            for (Long id : hiddenIds) {
+                                if (deviceIds.contains(id)) validHidden.add(id);
+                            }
+                            if (validHidden.size() != hiddenIds.size()) {
+                                hiddenIds = validHidden;
+                                if (prefs != null) prefs.saveHiddenIds(hiddenIds);
+                            }
 
-                        rebuildVisibleSongs();
+                            rebuildVisibleSongs();
+
+                            // Si el teléfono acaba de reiniciar y MediaStore aún no termina de indexar, reintenta 1 vez
+                            if (scanned.isEmpty() && !bootRetryScheduled) {
+                                bootRetryScheduled = true;
+                                uiHandler.postDelayed(new Runnable() {
+                                    @Override public void run() {
+                                        if (!isFinishing() && !isDestroyed() && rawDeviceSongs.isEmpty()) {
+                                            loadSongsFromDevice();
+                                        }
+                                    }
+                                }, 2500);
+                            }
+                        } catch (Throwable t) {
+                            CrashGuard.recordHandledError(MainActivity.this, "ScanUI", t);
+                        }
                     }
                 });
             }
@@ -1342,7 +1413,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         titleWrap.addView(appTitle);
 
         TextView verBadge = new TextView(this);
-        verBadge.setText("v4.7");
+        verBadge.setText("v4.8");
         verBadge.setTextSize(10);
         verBadge.setTypeface(null, Typeface.BOLD);
         verBadge.setTextColor(cGreen);
@@ -8367,7 +8438,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 updatePlayerDialogContent();
             }
         }));
-        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v4.7)", cText, new View.OnClickListener() {
+        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v4.8)", cText, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 dlg.dismiss();
                 showAboutChangelogDialog();
@@ -8512,6 +8583,86 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         showRoundedDialog(dlg, box);
     }
 
+    private void checkAndShowLastCrashDialog() {
+        final String report = CrashGuard.getPendingCrashReport(this);
+        if (report == null || report.isEmpty()) return;
+
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(18), dp(20), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView title = new TextView(this);
+        title.setText("⚠ Se detectó un cierre anterior");
+        title.setTextSize(17);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setTextColor(Color.parseColor("#D93025"));
+        box.addView(title);
+
+        TextView sub = new TextView(this);
+        sub.setText("Tu reproductor guardó el detalle exacto para que podamos solucionarlo al instante. Toca «Copiar error» y pégamelo.");
+        sub.setTextSize(12);
+        sub.setTextColor(cTextMuted);
+        sub.setPadding(0, dp(4), 0, dp(10));
+        box.addView(sub);
+
+        ScrollView sv = new ScrollView(this);
+        TextView tv = new TextView(this);
+        tv.setText(report);
+        tv.setTextSize(10.5f);
+        tv.setTypeface(Typeface.MONOSPACE);
+        tv.setTextColor(cText);
+        tv.setPadding(dp(10), dp(10), dp(10), dp(10));
+        tv.setBackground(roundRect(cBg, 10, cBorder, Math.max(1, dp(0.5f))));
+        sv.addView(tv);
+        int maxH = Math.min((int) (getResources().getDisplayMetrics().heightPixels * 0.36f), dp(240));
+        box.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxH));
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rLp.topMargin = dp(12);
+
+        TextView copyBtn = makeSmallPill("📋 Copiar error", cPrimary, Color.WHITE);
+        copyBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                copyTextToClipboard("Reporte OTBM", report);
+                Toast.makeText(MainActivity.this, "Reporte copiado ✓", Toast.LENGTH_SHORT).show();
+            }
+        });
+        row.addView(copyBtn, makePillLp(1.2f, dp(6)));
+
+        TextView logBtn = makeSmallPill("Ver registro", cSurfaceAlt, cText);
+        logBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                CrashGuard.clearPendingCrashReport(MainActivity.this);
+                dlg.dismiss();
+                showErrorLogDialog();
+            }
+        });
+        row.addView(logBtn, makePillLp(1f, 0));
+        box.addView(row, rLp);
+
+        TextView okBtn = new TextView(this);
+        okBtn.setText("Entendido (borrar aviso)");
+        okBtn.setGravity(Gravity.CENTER);
+        okBtn.setTextSize(13);
+        okBtn.setTypeface(null, Typeface.BOLD);
+        okBtn.setTextColor(cTextMuted);
+        okBtn.setPadding(dp(12), dp(10), dp(12), dp(2));
+        okBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                CrashGuard.clearPendingCrashReport(MainActivity.this);
+                dlg.dismiss();
+            }
+        });
+        box.addView(okBtn);
+        showRoundedDialog(dlg, box);
+    }
+
     private void showErrorLogDialog() {
         final String text = AppLog.readAsText(this);
         final Dialog dlg = new Dialog(this);
@@ -8553,7 +8704,13 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     }
 
     private void showAboutChangelogDialog() {
-        String log = "v4.7 — Letras limpias sin tiempos, Colores y Modo Dueto\n"
+        String log = "v4.8 — Anti-cierre al arrancar y Detector de fallos\n"
+                + "• Blindaje total del arranque tras reiniciar el teléfono: protege startService(), bindService(), LibraryDb.syncSongs(), MusicScanner, MediaSession, MediaPlayer, efectos de audio (EQ, BassBoost, Virtualizer, Reverb, Loudness, DynamicsProcessing) y el widget contra errores del sistema.\n"
+                + "• Reintento automático de escaneo si MediaStore aún está indexando archivos recién encendido el equipo (2,5 s).\n"
+                + "• Evita arrancar LibVLC nativo silenciosamente al abrir la app (se carga en tu segundo exacto justo cuando tocas Play).\n"
+                + "• Compatibilidad reforzada Android 13/14+ (RECEIVER_NOT_EXPORTED).\n"
+                + "• Nuevo guardián global (CrashGuard): si ocurriera algún cierre inesperado, guarda el reporte exacto y lo muestra al volver a abrir con botón «📋 Copiar error».\n\n"
+                + "v4.7 — Letras limpias sin tiempos, Colores y Modo Dueto\n"
                 + "• Tiempos ocultos por defecto ([mm:ss.cc], «Tiempo actual» y «(0:12)») en letras, pantalla de sincronización, editor de líneas y Bloc de Letras, manteniendo toda la sincronización interna intacta. Botón «⏱ Tiempos: OFF / ON» si algún día deseas verlos.\n"
                 + "• Nuevo botón «🎨 Color / Dueto» (también en pantalla completa) con paleta de 10 colores para cambiar el color del verso que suena (todas las canciones o solo una) y restaurar el color automático del tema.\n"
                 + "• Modo Dueto completo: al sincronizar línea por línea o al editar líneas, elige con un toque «⚪ Normal», «🔵 Hombre», «🌸 Mujer» o «🟣 Juntos». Cada parte se pinta con su propio color personalizable (etiquetas internas invisibles {H}/{M}/{D}).\n"

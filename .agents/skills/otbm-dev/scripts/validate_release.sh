@@ -116,6 +116,7 @@ else
   trap 'rm -rf "$TMP_DIR"' EXIT
   cat <<'EOF' > "$TMP_DIR/OtbmValidatorTest.java"
 import com.otbm.music.AudioConverter;
+import com.otbm.music.CrashGuard;
 import com.otbm.music.LyricsNoteHelper;
 import com.otbm.music.LyricsParser;
 import com.otbm.music.LyricsVoiceHelper;
@@ -233,6 +234,13 @@ public class OtbmValidatorTest {
         String exportedClean = LyricsVoiceHelper.stripAllVoiceTagsForExport("[00:01.00]{H}Hola\n[00:04.00]{M}Que tal\n[00:07.00]{D}Bien");
         check("Voice stripAllVoiceTagsForExport", "[00:01.00]Hola\n[00:04.00]Que tal\n[00:07.00]Bien".equals(exportedClean), "export=" + exportedClean);
 
+        // --- CrashGuard (v4.8) ---
+        IllegalStateException sampleEx = new IllegalStateException("Servicio ocupado\nal iniciar");
+        String sum = CrashGuard.firstLineSummary(sampleEx);
+        check("CrashGuard firstLineSummary single-line", sum.startsWith("IllegalStateException: Servicio ocupado al iniciar") && !sum.contains("\n"), "sum=" + sum);
+        String rep = CrashGuard.formatCrashReport("main", sampleEx, "4.8", "Infinix Hot 20 (Android 12)");
+        check("CrashGuard formatCrashReport fields", rep.contains("v4.8") && rep.contains("Infinix Hot 20") && rep.contains("Hilo: main") && rep.contains("IllegalStateException"), "report");
+
         if (fail > 0) {
             System.out.println("UNIT SUMMARY: " + pass + " passed, " + fail + " failed");
             System.exit(1);
@@ -242,7 +250,9 @@ public class OtbmValidatorTest {
 }
 EOF
   if javac -sourcepath src -cp "$ANDROID_JAR" -d "$TMP_DIR" \
+      src/com/otbm/music/AppLog.java \
       src/com/otbm/music/AudioConverter.java \
+      src/com/otbm/music/CrashGuard.java \
       src/com/otbm/music/LyricsNoteHelper.java \
       src/com/otbm/music/LyricsVoiceHelper.java \
       src/com/otbm/music/ParametricEqHelper.java \

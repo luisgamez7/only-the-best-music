@@ -159,21 +159,30 @@ public class MusicScanner {
                 }
                 result.add(song);
             }
-        } catch (Exception ignored) {
+        } catch (Throwable t) {
+            CrashGuard.recordHandledError(context, "Scanner", t);
         } finally {
-            if (cursor != null) cursor.close();
+            if (cursor != null) {
+                try { cursor.close(); } catch (Throwable ignored) {}
+            }
         }
 
         // Sincroniza con SQLite para conservar posiciones de reanudación e historial
-        LibraryDb.get(context).syncSongs(result);
+        try {
+            LibraryDb.get(context).syncSongs(result);
+        } catch (Throwable t) {
+            CrashGuard.recordHandledError(context, "DBSync", t);
+        }
 
         if (sortMode == Prefs.SORT_NAME) {
-            Collections.sort(result, new Comparator<Song>() {
-                @Override
-                public int compare(Song a, Song b) {
-                    return Song.compareNatural(a.title, b.title);
-                }
-            });
+            try {
+                Collections.sort(result, new Comparator<Song>() {
+                    @Override
+                    public int compare(Song a, Song b) {
+                        return Song.compareNatural(a.title, b.title);
+                    }
+                });
+            } catch (Throwable ignored) {}
         }
 
         return result;
