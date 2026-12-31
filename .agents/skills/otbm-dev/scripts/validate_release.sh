@@ -116,10 +116,14 @@ else
   trap 'rm -rf "$TMP_DIR"' EXIT
   cat <<'EOF' > "$TMP_DIR/OtbmValidatorTest.java"
 import com.otbm.music.AudioConverter;
+import com.otbm.music.AudioSplitDetector;
 import com.otbm.music.CrashGuard;
+import com.otbm.music.DownloadManagerStore;
+import com.otbm.music.LinkAnalyzer;
 import com.otbm.music.LyricsNoteHelper;
 import com.otbm.music.LyricsParser;
 import com.otbm.music.LyricsVoiceHelper;
+import com.otbm.music.MediaClipEngine;
 import com.otbm.music.Mp3TagEditor;
 import com.otbm.music.NameCleaner;
 import com.otbm.music.ParametricEqHelper;
@@ -370,6 +374,88 @@ public class OtbmValidatorTest {
         NameCleaner.CleanResult rLongTrack = NameCleaner.clean("01. . . . . . . . . . . . . . !", "", "", "01. . . . . . . . . . . . . . !", null);
         check("NameCleaner handles repeated separators cleanly", rLongTrack.displayName != null && !rLongTrack.displayName.isEmpty(), "empty");
 
+        // --- LinkAnalyzer (v5.2) ---
+        check("LinkAnalyzer extractFirstUrl from shared text",
+                "https://example.com/song.mp4".equals(LinkAnalyzer.extractFirstUrl("Mira este video https://example.com/song.mp4.")),
+                "extractUrl");
+        check("LinkAnalyzer direct media URL detection",
+                LinkAnalyzer.looksLikeDirectMediaUrl("https://cdn.example.com/a.mp4?token=123")
+                        && !LinkAnalyzer.looksLikeDirectMediaUrl("https://example.com/page.html"),
+                "directMedia");
+        String samplePage = "<html><head>"
+                + "<meta property=\"og:title\" content=\"bryan_adams - heaven (Official Video)\"/>"
+                + "<meta property=\"og:image\" content=\"https://example.com/thumb.jpg\"/>"
+                + "<meta property=\"og:video:duration\" content=\"243\"/>"
+                + "<meta property=\"og:video\" content=\"https://example.com/video.mp4\"/>"
+                + "</head><body><video src=\"https://example.com/video.mp4\"></video></body></html>";
+        LinkAnalyzer.AnalysisResult ar = LinkAnalyzer.analyzeHtmlContent("https://example.com/watch", samplePage);
+        check("LinkAnalyzer parses HTML5 OG metadata & Title Case",
+                ar.ok && "Bryan Adams - Heaven".equals(ar.cleanTitle) && ar.durationMs == 243000L
+                        && !ar.options.isEmpty() && "https://example.com/video.mp4".equals(ar.options.get(0).url),
+                "ar=" + ar.cleanTitle + " err=" + ar.errorFriendly);
+        LinkAnalyzer.AnalysisResult ytBlocked = LinkAnalyzer.analyzeHtmlContent("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "<html></html>");
+        check("LinkAnalyzer explains YouTube cipher restriction cleanly in Spanish",
+                !ytBlocked.ok && ytBlocked.errorFriendly.toLowerCase().contains("youtube"),
+                "ytErr=" + ytBlocked.errorFriendly);
+        LinkAnalyzer.AnalysisResult captchaBlocked = LinkAnalyzer.analyzeHtmlContent("https://example.com/p", "<html>verify you are human cf-turnstile</html>");
+        check("LinkAnalyzer detects CAPTCHA wall cleanly",
+                !captchaBlocked.ok && captchaBlocked.errorFriendly.toLowerCase().contains("captcha"),
+                "captchaErr=" + captchaBlocked.errorFriendly);
+
+        // --- MediaClipEngine helpers (v5.2) ---
+        check("MediaClipEngine parseTimeToMs mm:ss & hh:mm:ss",
+                MediaClipEngine.parseTimeToMs("1:30") == 90000L
+                        && MediaClipEngine.parseTimeToMs("01:02:03") == 3723000L
+                        && MediaClipEngine.parseTimeToMs("bad") == -1L,
+                "parseTime");
+        check("MediaClipEngine formatMs",
+                "1:30".equals(MediaClipEngine.formatMs(90000L)) && "1:02:03".equals(MediaClipEngine.formatMs(3723000L)),
+                "formatMs");
+        long estM4a = MediaClipEngine.estimateOutputBytes(0, 120000L, 0, 60000L, false, "m4a", 192);
+        long estWav = MediaClipEngine.estimateOutputBytes(0, 120000L, 0, 60000L, false, "wav", 0);
+        check("MediaClipEngine output size estimate (WAV > M4A)", estWav > estM4a && estM4a > 100000L, "est");
+
+        // --- AudioSplitDetector (v5.2) ---
+        // Simulate 2 tracks separated by 2s of silence (window = 500ms)
+        short[] rms = new short[120]; // 60s total
+        for (int i = 0; i < 120; i++) rms[i] = 3500;
+        for (int i = 56; i <= 60; i++) rms[i] = 50; // 2.5s silence around 29s
+        List<AudioSplitDetector.Segment> splitSegs = AudioSplitDetector.findSilencesInPcm16(rms, 500L, 60000L, 400.0, 1500L, 10000L, "concierto vivo");
+        check("AudioSplitDetector finds silence gap and splits into 2 Title Case tracks",
+                splitSegs.size() == 2 && splitSegs.get(0).title.equals("Concierto Vivo (Parte 1)")
+                        && splitSegs.get(1).title.equals("Concierto Vivo (Parte 2)"),
+                "segs=" + splitSegs.size());
+
+        // --- ID3v2.3 CHAP chapter parsing (v5.2) ---
+        try {
+            java.io.ByteArrayOutputStream chapBody = new java.io.ByteArrayOutputStream();
+            chapBody.write("ch1\0".getBytes(java.nio.charset.StandardCharsets.ISO_8859_1));
+            // start=0ms, end=120000ms, offsets=0xFFFFFFFF
+            chapBody.write(new byte[]{0,0,0,0, 0,0x01,(byte)0xD4,(byte)0xC0, -1,-1,-1,-1, -1,-1,-1,-1});
+            byte[] tsub = "\u0003intro en vivo".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            chapBody.write(new byte[]{'T','I','T','2',0,0,0,(byte)tsub.length,0,0});
+            chapBody.write(tsub);
+            byte[] cb = chapBody.toByteArray();
+            java.io.ByteArrayOutputStream tag = new java.io.ByteArrayOutputStream();
+            tag.write(new byte[]{'C','H','A','P',0,0,0,(byte)cb.length,0,0});
+            tag.write(cb);
+            byte[] tb = tag.toByteArray();
+            List<AudioSplitDetector.Segment> chs = AudioSplitDetector.parseId3ChapFrames(tb, tb.length, 3);
+            check("AudioSplitDetector reads ID3v2.3 CHAP chapter title in Title Case",
+                    chs.size() == 1 && "Intro En Vivo".equals(chs.get(0).title) && chs.get(0).endMs == 120000L,
+                    "chs=" + chs.size());
+        } catch (Throwable t) {
+            check("AudioSplitDetector reads ID3v2.3 CHAP chapter title in Title Case", false, t.getMessage());
+        }
+
+        // --- DownloadManagerStore serialization (v5.2) ---
+        DownloadManagerStore.DownloadTask dt = new DownloadManagerStore.DownloadTask(
+                "t1", "https://example.com/a.mp4", "Bryan Adams - Heaven", "mp4", "m4a",
+                "video/mp4", true, 192, true, 10000L, 40000L, 102400L);
+        dt.downloadedBytes = 51200L;
+        dt.status = DownloadManagerStore.STATUS_PAUSED;
+        check("DownloadManagerStore progress percent", dt.progressPercent() == 50, "pct=" + dt.progressPercent());
+
         if (fail > 0) {
             System.out.println("UNIT SUMMARY: " + pass + " passed, " + fail + " failed");
             System.exit(1);
@@ -381,9 +467,13 @@ EOF
   if javac -sourcepath src -cp "$ANDROID_JAR" -d "$TMP_DIR" \
       src/com/otbm/music/AppLog.java \
       src/com/otbm/music/AudioConverter.java \
+      src/com/otbm/music/AudioSplitDetector.java \
       src/com/otbm/music/CrashGuard.java \
+      src/com/otbm/music/DownloadManagerStore.java \
+      src/com/otbm/music/LinkAnalyzer.java \
       src/com/otbm/music/LyricsNoteHelper.java \
       src/com/otbm/music/LyricsVoiceHelper.java \
+      src/com/otbm/music/MediaClipEngine.java \
       src/com/otbm/music/Mp3TagEditor.java \
       src/com/otbm/music/NameCleaner.java \
       src/com/otbm/music/ParametricEqHelper.java \

@@ -763,4 +763,39 @@ public class Prefs {
     public java.util.Map<String, String> getCustomTitlesSnapshot() {
         return exportAllCustomTitles();
     }
+
+    // ---- v5.2: Carpeta visible de descargas/recortes, portapapeles, cola e historial ----
+    public String getMediaOutputRelPath() {
+        String p = sp.getString("media_output_rel_path", "Music/OnlyTheBestMusic");
+        return (p == null || p.trim().isEmpty()) ? "Music/OnlyTheBestMusic" : p.trim();
+    }
+
+    public void setMediaOutputRelPath(String relPath) {
+        if (relPath == null || relPath.trim().isEmpty()) relPath = "Music/OnlyTheBestMusic";
+        sp.edit().putString("media_output_rel_path", relPath.trim()).apply();
+    }
+
+    public String getLastClipboardPromptUrl() {
+        return sp.getString("last_clipboard_prompt_url", "");
+    }
+
+    public void setLastClipboardPromptUrl(String url) {
+        sp.edit().putString("last_clipboard_prompt_url", url == null ? "" : url).apply();
+    }
+
+    public String getDownloadQueueJson() {
+        return sp.getString("dl_queue_json", "");
+    }
+
+    public void setDownloadQueueJson(String json) {
+        sp.edit().putString("dl_queue_json", json == null ? "" : json).apply();
+    }
+
+    public String getDownloadHistoryJson() {
+        return sp.getString("dl_history_json", "");
+    }
+
+    public void setDownloadHistoryJson(String json) {
+        sp.edit().putString("dl_history_json", json == null ? "" : json).apply();
+    }
 }

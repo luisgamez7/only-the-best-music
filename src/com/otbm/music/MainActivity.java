@@ -90,6 +90,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     private static final int REQ_VAULT_DELETE_ORIG_AUDIO = 318;
     private static final int REQ_VAULT_DELETE_ORIG_VIDEO = 319;
     private static final int REQ_CLEAN_WRITE_PERM = 320;
+    private static final int REQ_OPEN_DOWNLOADS = 321;
     private List<CleanPreviewItem> pendingCleanItems = new ArrayList<>();
     private boolean extBackupCheckedOnce = false;
     private volatile boolean initialScanInProgress = false;
@@ -558,6 +559,8 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 executeCleanBatchWithProgress(batch, false);
                 Toast.makeText(this, "Sin permiso físico: se aplicó el nombre limpio en pantalla y respaldo externo", Toast.LENGTH_LONG).show();
             }
+        } else if (requestCode == REQ_OPEN_DOWNLOADS && resultCode == RESULT_OK) {
+            loadSongsFromDevice();
         }
     }
 
@@ -565,6 +568,82 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     protected void onStart() {
         super.onStart();
         uiHandler.post(progressTicker);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        uiHandler.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (!isFinishing() && !isDestroyed()) maybePromptClipboardDownload();
+            }
+        }, 500);
+    }
+
+    private void openDownloadScreen(String prefillUrl, boolean openLocal) {
+        try {
+            Intent i = new Intent(this, DownloadActivity.class);
+            if (prefillUrl != null && !prefillUrl.isEmpty()) i.putExtra("prefill_url", prefillUrl);
+            if (openLocal) i.putExtra("open_local_tab", true);
+            startActivityForResult(i, REQ_OPEN_DOWNLOADS);
+        } catch (Throwable ignored) {}
+    }
+
+    private void maybePromptClipboardDownload() {
+        try {
+            if (prefs == null) return;
+            android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null || !cm.hasPrimaryClip()) return;
+            android.content.ClipData cd = cm.getPrimaryClip();
+            if (cd == null || cd.getItemCount() == 0 || cd.getItemAt(0).getText() == null) return;
+            final String url = LinkAnalyzer.extractFirstUrl(cd.getItemAt(0).getText().toString());
+            if (url == null || url.equals(prefs.getLastClipboardPromptUrl())) return;
+            prefs.setLastClipboardPromptUrl(url);
+
+            final Dialog dlg = new Dialog(this);
+            dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setPadding(dp(20), dp(18), dp(20), dp(14));
+            box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+            TextView t = new TextView(this);
+            t.setText("⬇ ¿Descargar enlace copiado?");
+            t.setTextSize(17);
+            t.setTypeface(null, Typeface.BOLD);
+            t.setTextColor(cText);
+            box.addView(t);
+
+            TextView sub = new TextView(this);
+            sub.setText(url);
+            sub.setTextSize(12);
+            sub.setTextColor(cTextMuted);
+            sub.setMaxLines(2);
+            sub.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+            sub.setPadding(0, dp(6), 0, dp(12));
+            box.addView(sub);
+
+            TextView yes = makeMenuRow("⬇  Abrir en Descargar", Color.WHITE, new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    dlg.dismiss();
+                    openDownloadScreen(url, false);
+                }
+            });
+            yes.setGravity(Gravity.CENTER);
+            yes.setBackground(roundRect(cGreen, 12, 0, 0));
+            box.addView(yes);
+
+            TextView no = new TextView(this);
+            no.setText("Ahora no");
+            no.setGravity(Gravity.CENTER);
+            no.setTextColor(cTextMuted);
+            no.setPadding(dp(10), dp(10), dp(10), dp(4));
+            no.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { dlg.dismiss(); }
+            });
+            box.addView(no);
+            showRoundedDialog(dlg, box);
+        } catch (Throwable ignored) {}
     }
 
     @Override
@@ -1494,7 +1573,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         titleWrap.addView(appTitle);
 
         TextView verBadge = new TextView(this);
-        verBadge.setText("v5.1");
+        verBadge.setText("v5.2");
         verBadge.setTextSize(10);
         verBadge.setTypeface(null, Typeface.BOLD);
         verBadge.setTextColor(cGreen);
@@ -8512,7 +8591,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 updatePlayerDialogContent();
             }
         }));
-        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v5.1)", cText, new View.OnClickListener() {
+        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v5.2)", cText, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 dlg.dismiss();
                 showAboutChangelogDialog();
@@ -8778,7 +8857,12 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     }
 
     private void showAboutChangelogDialog() {
-        String log = "v5.1 — Corrección urgente de biblioteca vacía\n"
+        String log = "v5.2 — Descargar, Recortar multi-segmento y Divisor automático\n"
+                + "• Nueva pantalla «⬇ Descargar / Recortar» (en Herramientas, al compartir enlaces desde otras apps y con aviso automático si copiaste un enlace).\n"
+                + "• Por enlace público: vista previa (miniatura, título, duración, formatos y tamaño), aviso de datos móviles, descarga completa o por fragmento (mm:ss y barra doble), cola con pausa/reanudar/cancelar (HTTP Range en segundo plano) e historial.\n"
+                + "• Desde mi teléfono (100% offline): elige cualquier video o audio sin tocar el original; recorta con barra doble y vista previa de fotogramas, preescucha el fragmento, extrae audio (M4A AAC 128–320k / WAV / MP3 directo), aplica fundido entrada/salida, añade varios fragmentos en una sola sesión y detecta capítulos/silencios automáticamente.\n"
+                + "• Carpeta visible configurable (respaldada en Descargas/OnlyTheBestMusic-Respaldo) y todo guardado ya con formato exacto Title Case y etiquetas internas.\n\n"
+                + "v5.1 — Corrección urgente de biblioteca vacía\n"
                 + "• Escaneo inicial otra vez instantáneo: se sacó la lectura de disco de etiquetas MP3 (ID3) fuera del escaneo principal para que toda tu música aparezca al abrir la app.\n"
                 + "• Nuevo lector ID3v2 en streaming: lee únicamente intérprete/título y salta carátulas grandes (APIC) sin cargar megabytes en memoria, corriendo en segundo plano después de mostrar la lista.\n"
                 + "• Escritura en lote O(N): se eliminaron miles de reescrituras JSON seguidas que podían trabar el primer arranque de la v5.0 con bibliotecas grandes.\n"
@@ -9194,6 +9278,9 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
 
         // Sección 2: Accesos rápidos movidos desde la 2.ª fila
         menu.addView(makeToolsSectionHeader("LETRAS Y ACCESOS RÁPIDOS", true));
+        menu.addView(makeMenuRow("⬇  Descargar / Recortar (enlace, video o audio)", cGreen, new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); openDownloadScreen(null, false); }
+        }));
         menu.addView(makeMenuRow("📓  Bloc de notas de letras (autoguardado + sincronizar)", cPrimary, new View.OnClickListener() {
             @Override public void onClick(View v) { dlg.dismiss(); showLyricsNotepadDialog(); }
         }));

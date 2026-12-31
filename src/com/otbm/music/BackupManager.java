@@ -189,6 +189,7 @@ public class BackupManager {
         settings.put("lyrics_duet_male_color", prefs.getDuetMaleColor());
         settings.put("lyrics_duet_female_color", prefs.getDuetFemaleColor());
         settings.put("lyrics_duet_both_color", prefs.getDuetBothColor());
+        settings.put("media_output_rel_path", prefs.getMediaOutputRelPath());
         root.put("settings", settings);
 
         // Marcadores con nota
@@ -666,6 +667,7 @@ public class BackupManager {
             if (s.has("lyrics_duet_male_color")) prefs.setDuetMaleColor(s.optInt("lyrics_duet_male_color", LyricsVoiceHelper.DEFAULT_MALE_COLOR));
             if (s.has("lyrics_duet_female_color")) prefs.setDuetFemaleColor(s.optInt("lyrics_duet_female_color", LyricsVoiceHelper.DEFAULT_FEMALE_COLOR));
             if (s.has("lyrics_duet_both_color")) prefs.setDuetBothColor(s.optInt("lyrics_duet_both_color", LyricsVoiceHelper.DEFAULT_BOTH_COLOR));
+            if (s.has("media_output_rel_path")) prefs.setMediaOutputRelPath(s.optString("media_output_rel_path", "Music/OnlyTheBestMusic"));
         }
 
         if (root.has("bookmarks")) {
