@@ -153,9 +153,39 @@ public class MusicScanner {
 
                 Song song = new Song(id, title, artist, album, genre, albumId,
                         folder, relPath, path, contentUri, dur, size, dateAdded);
+
+                // Capa 2 (v5.0): para MP3, priorizar las etiquetas internas TPE1/TIT2
+                // (si el usuario desinstaló/reinstaló o cambió el nombre del archivo, recupera el nombre limpio)
+                String id3Artist = artist;
+                String id3Title = title;
+                if ("mp3".equals(song.extension) && path != null && !path.isEmpty()) {
+                    Mp3TagEditor.Id3Pair id3 = Mp3TagEditor.readId3ArtistTitle(new File(path));
+                    if (id3 != null) {
+                        if (!NameCleaner.isUnknownArtist(id3.artist)) id3Artist = id3.artist;
+                        if (!NameCleaner.isUnknownTitle(id3.title)) id3Title = id3.title;
+                    }
+                }
+
                 String customTitle = prefs.getCustomTitle(id);
                 if (customTitle != null && !customTitle.trim().isEmpty()) {
                     song.title = customTitle.trim();
+                } else if (!NameCleaner.isUnknownArtist(id3Artist) && !NameCleaner.isUnknownTitle(id3Title)
+                        && id3Title.equals(NameCleaner.toStrictTitleCase(id3Title))
+                        && id3Artist.equals(NameCleaner.toStrictTitleCase(id3Artist))) {
+                    // Ya venía escrito con formato limpio dentro del archivo MP3
+                    song.title = id3Artist + " - " + id3Title;
+                } else if (prefs.isAutoCleanEnabled() && !prefs.isSongAutoCleaned(id)) {
+                    // Limpieza automática de canciones nuevas detectadas en carpetas de música/descargas
+                    NameCleaner.CleanResult cr = NameCleaner.clean(
+                            song.originalTitle, id3Artist, id3Title,
+                            displayName != null ? displayName : path,
+                            prefs.getCustomCleanRules());
+                    if (cr.changed && !cr.displayName.isEmpty()) {
+                        song.title = cr.displayName;
+                        prefs.setCustomTitle(id, cr.displayName);
+                        prefs.saveCleanHistoryEntry(id, song.originalTitle, cr.displayName, cr.artist);
+                        prefs.markSongAutoCleaned(id, true);
+                    }
                 }
                 result.add(song);
             }
@@ -174,16 +204,23 @@ public class MusicScanner {
             CrashGuard.recordHandledError(context, "DBSync", t);
         }
 
-        if (sortMode == Prefs.SORT_NAME) {
-            try {
+        try {
+            if (sortMode == Prefs.SORT_ARTIST_TITLE) {
+                Collections.sort(result, new Comparator<Song>() {
+                    @Override
+                    public int compare(Song a, Song b) {
+                        return NameCleaner.compareByArtistThenTitle(a.title, a.artist, b.title, b.artist);
+                    }
+                });
+            } else if (sortMode == Prefs.SORT_NAME) {
                 Collections.sort(result, new Comparator<Song>() {
                     @Override
                     public int compare(Song a, Song b) {
                         return Song.compareNatural(a.title, b.title);
                     }
                 });
-            } catch (Throwable ignored) {}
-        }
+            }
+        } catch (Throwable ignored) {}
 
         return result;
     }

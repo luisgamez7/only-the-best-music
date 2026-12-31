@@ -67,6 +67,119 @@ public class Mp3TagEditor {
         return writeMp3WithFrames(ctx, song, outFrames, oldBytes, parsed.audioOffset);
     }
 
+    public static class Id3Pair {
+        public final String artist;
+        public final String title;
+        public Id3Pair(String artist, String title) {
+            this.artist = artist != null ? artist.trim() : "";
+            this.title = title != null ? title.trim() : "";
+        }
+    }
+
+    /** Lee únicamente la cabecera ID3v2 (TPE1 y TIT2) sin cargar todo el archivo MP3 en memoria. */
+    public static Id3Pair readId3ArtistTitle(File file) {
+        if (file == null || !file.exists() || !file.canRead()) return null;
+        try (FileInputStream fis = new FileInputStream(file)) {
+            byte[] hdr = new byte[10];
+            if (fis.read(hdr) != 10) return null;
+            if (hdr[0] != 'I' || hdr[1] != 'D' || hdr[2] != '3') return null;
+            int version = hdr[3] & 0xFF;
+            if (version != 3 && version != 4) return null;
+            int tagSize = readSynchSafe(hdr, 6);
+            if (tagSize <= 0 || tagSize > 2 * 1024 * 1024) return null;
+            byte[] full = new byte[10 + tagSize];
+            System.arraycopy(hdr, 0, full, 0, 10);
+            int read = 0;
+            while (read < tagSize) {
+                int r = fis.read(full, 10 + read, tagSize - read);
+                if (r <= 0) break;
+                read += r;
+            }
+            return readId3ArtistTitle(full);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    public static Id3Pair readId3ArtistTitle(byte[] mp3Bytes) {
+        if (mp3Bytes == null || mp3Bytes.length < 10) return null;
+        ParsedId3 parsed = parseExistingId3(mp3Bytes);
+        String artist = "";
+        String title = "";
+        for (RawFrame rf : parsed.frames) {
+            if ("TPE1".equals(rf.id)) artist = decodeTextFrame(rf.body);
+            else if ("TIT2".equals(rf.id)) title = decodeTextFrame(rf.body);
+        }
+        if (artist.isEmpty() && title.isEmpty()) return null;
+        return new Id3Pair(artist, title);
+    }
+
+    /** Escribe TPE1 y TIT2 en bytes MP3 conservando intactos carátula, letras (USLT/SYLT), demás frames y audio. */
+    public static byte[] writeArtistTitleBytes(byte[] oldBytes, String artist, String title) throws Exception {
+        ParsedId3 parsed = parseExistingId3(oldBytes);
+        List<RawFrame> outFrames = new ArrayList<>();
+        for (RawFrame rf : parsed.frames) {
+            if ("TPE1".equals(rf.id) || "TIT2".equals(rf.id)) continue;
+            outFrames.add(rf);
+        }
+        if (title != null && !title.trim().isEmpty()) outFrames.add(makeTextFrame("TIT2", title.trim()));
+        if (artist != null && !artist.trim().isEmpty()) outFrames.add(makeTextFrame("TPE1", artist.trim()));
+
+        ByteArrayOutputStream framesBytes = new ByteArrayOutputStream();
+        for (RawFrame rf : outFrames) {
+            writeRawFrame(framesBytes, rf.id, rf.body);
+        }
+        byte[] body = framesBytes.toByteArray();
+        ByteArrayOutputStream out = new ByteArrayOutputStream(10 + body.length + Math.max(0, oldBytes.length - parsed.audioOffset));
+        out.write('I');
+        out.write('D');
+        out.write('3');
+        out.write(0x03);
+        out.write(0x00);
+        out.write(0x00);
+        writeSynchSafe(out, body.length);
+        out.write(body);
+        out.write(oldBytes, parsed.audioOffset, oldBytes.length - parsed.audioOffset);
+        return out.toByteArray();
+    }
+
+    public static boolean writeArtistTitleToMp3(Context ctx, Song song, String artist, String title) throws Exception {
+        byte[] oldBytes = readMp3Bytes(ctx, song);
+        ParsedId3 parsed = parseExistingId3(oldBytes);
+        List<RawFrame> outFrames = new ArrayList<>();
+        for (RawFrame rf : parsed.frames) {
+            if ("TPE1".equals(rf.id) || "TIT2".equals(rf.id)) continue;
+            outFrames.add(rf);
+        }
+        if (title != null && !title.trim().isEmpty()) outFrames.add(makeTextFrame("TIT2", title.trim()));
+        if (artist != null && !artist.trim().isEmpty()) outFrames.add(makeTextFrame("TPE1", artist.trim()));
+        return writeMp3WithFrames(ctx, song, outFrames, oldBytes, parsed.audioOffset);
+    }
+
+    private static String decodeTextFrame(byte[] body) {
+        if (body == null || body.length < 2) return "";
+        try {
+            int enc = body[0] & 0xFF;
+            if (enc == 0x00) {
+                return new String(body, 1, body.length - 1, StandardCharsets.ISO_8859_1).replace("\u0000", "").trim();
+            } else if (enc == 0x03) {
+                return new String(body, 1, body.length - 1, StandardCharsets.UTF_8).replace("\u0000", "").trim();
+            } else if (enc == 0x01) {
+                int off = 1;
+                int len = body.length - 1;
+                if (len >= 2 && (body[1] & 0xFF) == 0xFF && (body[2] & 0xFF) == 0xFE) {
+                    return new String(body, 3, len - 2, StandardCharsets.UTF_16LE).replace("\u0000", "").trim();
+                } else if (len >= 2 && (body[1] & 0xFF) == 0xFE && (body[2] & 0xFF) == 0xFF) {
+                    return new String(body, 3, len - 2, StandardCharsets.UTF_16BE).replace("\u0000", "").trim();
+                }
+                return new String(body, off, len, StandardCharsets.UTF_16).replace("\u0000", "").trim();
+            } else if (enc == 0x02) {
+                return new String(body, 1, body.length - 1, StandardCharsets.UTF_16BE).replace("\u0000", "").trim();
+            }
+        } catch (Throwable ignored) {}
+        return "";
+    }
+
     public static boolean embedCoverToMp3(Context ctx, Song song, byte[] jpegBytes) throws Exception {
         if (jpegBytes == null || jpegBytes.length < 256) throw new Exception("Imagen vacía o inválida");
         byte[] oldBytes = readMp3Bytes(ctx, song);

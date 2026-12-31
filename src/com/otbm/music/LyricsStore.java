@@ -132,4 +132,57 @@ public class LyricsStore {
         }
         return null;
     }
+
+    public static class SavedLyricItem {
+        public final long songId;
+        public final String rawText;
+        public final String origin;
+        public final String matchInfo;
+
+        public SavedLyricItem(long songId, String rawText, String origin, String matchInfo) {
+            this.songId = songId;
+            this.rawText = rawText != null ? rawText : "";
+            this.origin = origin != null ? origin : ORIGIN_MANUAL;
+            this.matchInfo = matchInfo != null ? matchInfo : "";
+        }
+    }
+
+    /** Exporta TODAS las letras guardadas en caché local para incluirlas en el respaldo externo. */
+    public static java.util.List<SavedLyricItem> exportAllLyrics(Context ctx) {
+        java.util.List<SavedLyricItem> out = new java.util.ArrayList<>();
+        if (ctx == null) return out;
+        try {
+            File dir = cacheDir(ctx);
+            File[] files = dir.listFiles();
+            if (files == null) return out;
+            SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            for (File f : files) {
+                String name = f.getName();
+                if (!name.startsWith("song_") || !name.endsWith(".lrc") || f.length() == 0) continue;
+                try {
+                    long id = Long.parseLong(name.substring(5, name.length() - 4));
+                    try (FileInputStream fis = new FileInputStream(f)) {
+                        byte[] data = new byte[(int) Math.min(f.length(), 1024 * 1024)];
+                        int read = 0;
+                        while (read < data.length) {
+                            int r = fis.read(data, read, data.length - read);
+                            if (r <= 0) break;
+                            read += r;
+                        }
+                        String raw = new String(data, 0, read, StandardCharsets.UTF_8);
+                        if (!raw.trim().isEmpty()) {
+                            String origin = sp.getString("origin_" + id, ORIGIN_MANUAL);
+                            String match = sp.getString("match_" + id, "");
+                            out.add(new SavedLyricItem(id, raw, origin, match));
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    public static void importLyrics(Context ctx, long songId, String rawText, String origin, String matchInfo) {
+        save(ctx, songId, rawText, origin, matchInfo);
+    }
 }

@@ -89,6 +89,9 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     private static final int REQ_DELETE_VIDEOS = 317;
     private static final int REQ_VAULT_DELETE_ORIG_AUDIO = 318;
     private static final int REQ_VAULT_DELETE_ORIG_VIDEO = 319;
+    private static final int REQ_CLEAN_WRITE_PERM = 320;
+    private List<CleanPreviewItem> pendingCleanItems = new ArrayList<>();
+    private boolean extBackupCheckedOnce = false;
 
     private static final int TAB_EXPLORE = 0;
     private static final int TAB_MARKED = 1;
@@ -543,6 +546,15 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 pendingTagSong = null;
                 pendingTagData = null;
                 Toast.makeText(this, "Edición cancelada (permiso denegado)", Toast.LENGTH_SHORT).show();
+            }
+        } else if (requestCode == REQ_CLEAN_WRITE_PERM) {
+            List<CleanPreviewItem> batch = new ArrayList<>(pendingCleanItems);
+            pendingCleanItems.clear();
+            if (resultCode == RESULT_OK && !batch.isEmpty()) {
+                executeCleanBatchWithProgress(batch, true);
+            } else if (!batch.isEmpty()) {
+                executeCleanBatchWithProgress(batch, false);
+                Toast.makeText(this, "Sin permiso físico: se aplicó el nombre limpio en pantalla y respaldo externo", Toast.LENGTH_LONG).show();
             }
         }
     }
@@ -1227,6 +1239,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         updateBottomNavStyles();
         refreshCurrentView();
         updateMiniPlayer();
+        maybePromptRestoreFromExternalBackup();
     }
 
     // ---- Lógica de marcar canciones (como VLC / Windows Media Player) ----
@@ -1242,6 +1255,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
             markedIds.add(idObj);
         }
         prefs.saveMarkedIds(markedIds);
+        BackupManager.scheduleExternalBackup(this, prefs, db, songById);
         updateBottomNavStyles();
         updateMarkedActionBar();
         if (exploreChipMarked != null) {
@@ -1425,7 +1439,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         titleWrap.addView(appTitle);
 
         TextView verBadge = new TextView(this);
-        verBadge.setText("v4.9");
+        verBadge.setText("v5.0");
         verBadge.setTextSize(10);
         verBadge.setTypeface(null, Typeface.BOLD);
         verBadge.setTextColor(cGreen);
@@ -1440,7 +1454,9 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView sortBtn = new TextView(this);
-        sortBtn.setText(prefs.getSortMode() == Prefs.SORT_RECENT ? "⇅ Recientes" : "⇅ A–Z");
+        int sm = prefs.getSortMode();
+        sortBtn.setText(sm == Prefs.SORT_ARTIST_TITLE ? "⇅ Intérprete"
+                : sm == Prefs.SORT_RECENT ? "⇅ Descarga" : "⇅ Título A–Z");
         sortBtn.setTextSize(12);
         sortBtn.setTypeface(null, Typeface.BOLD);
         sortBtn.setTextColor(cPrimary);
@@ -1449,8 +1465,15 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         sortBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                int next = prefs.getSortMode() == Prefs.SORT_NAME ? Prefs.SORT_RECENT : Prefs.SORT_NAME;
+                int cur = prefs.getSortMode();
+                int next = cur == Prefs.SORT_NAME ? Prefs.SORT_ARTIST_TITLE
+                        : cur == Prefs.SORT_ARTIST_TITLE ? Prefs.SORT_RECENT
+                        : Prefs.SORT_NAME;
                 prefs.setSortMode(next);
+                String label = next == Prefs.SORT_ARTIST_TITLE ? "Ordenado por Intérprete y Título"
+                        : next == Prefs.SORT_RECENT ? "Ordenado por Fecha de descarga"
+                        : "Ordenado por Título A–Z";
+                Toast.makeText(MainActivity.this, label, Toast.LENGTH_SHORT).show();
                 loadSongsFromDevice();
             }
         });
@@ -5155,14 +5178,26 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         String finalTitle = restore ? target.originalTitle : newTitle.trim();
 
         prefs.setCustomTitle(target.id, restore ? null : finalTitle);
+        if (!restore) {
+            prefs.saveCleanHistoryEntry(target.id, target.originalTitle, finalTitle, target.artist);
+        }
         if (db != null) db.updateSongTitle(target.id, finalTitle);
+        BackupManager.scheduleExternalBackup(this, prefs, db, songById);
 
         Song canonical = songById.get(target.id);
         if (canonical != null) canonical.title = finalTitle;
         target.title = finalTitle;
 
-        // Reordena al instante si estás en orden A-Z (con orden natural para números)
-        if (prefs.getSortMode() == Prefs.SORT_NAME) {
+        // Reordena al instante si estás en orden A-Z o por Intérprete/Título
+        int sm = prefs.getSortMode();
+        if (sm == Prefs.SORT_ARTIST_TITLE) {
+            java.util.Collections.sort(allSongs, new java.util.Comparator<Song>() {
+                @Override
+                public int compare(Song a, Song b) {
+                    return NameCleaner.compareByArtistThenTitle(a.title, a.artist, b.title, b.artist);
+                }
+            });
+        } else if (sm == Prefs.SORT_NAME) {
             java.util.Collections.sort(allSongs, new java.util.Comparator<Song>() {
                 @Override
                 public int compare(Song a, Song b) {
@@ -5662,6 +5697,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         if (sb.length() > 0) {
             db.saveLyricsIndex(songId, sb.toString(), res.source);
             cachedLyricsIndex = null;
+            BackupManager.scheduleExternalBackup(this, prefs, db, songById);
         }
     }
 
@@ -8394,7 +8430,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 updatePlayerDialogContent();
             }
         }));
-        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v4.9)", cText, new View.OnClickListener() {
+        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v5.0)", cText, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 dlg.dismiss();
                 showAboutChangelogDialog();
@@ -8660,7 +8696,14 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     }
 
     private void showAboutChangelogDialog() {
-        String log = "v4.9 — Pantalla Explorar ultralimpia\n"
+        String log = "v5.0 — Limpieza automática de nombres y Persistencia en 3 capas\n"
+                + "• Formato exacto en toda palabra (Title Case estricto): «Bryan Adams - Heaven» y variantes/remixes entre paréntesis «Bryan Adams - Please For Give Me (Techo Remix)». Sin minúsculas sueltas, sin MAYÚSCULAS completas, sin guiones bajos ni puntos entre palabras.\n"
+                + "• Limpieza automática al detectar canciones nuevas + botón «✨ Limpiar nombres ahora» con vista previa editable, barra de progreso, aviso de posibles duplicados (sin borrar nada) y «↩ Deshacer última limpieza».\n"
+                + "• 2 modos en ajustes: (a) solo mostrar limpio en pantalla (por defecto) y (b) renombrar el archivo físico + escribir etiquetas ID3v2.3 (intérprete y título) respaldando antes las originales.\n"
+                + "• Reglas personalizadas: agrega tus propias palabras/textos basura para eliminarlos siempre.\n"
+                + "• Persistencia imposible de perder en 3 capas: (1) archivo físico renombrado, (2) etiquetas ID3v2 internas del MP3 que se leen primero al reinstalar, y (3) respaldo automático visible fuera de la app en Descargas/OnlyTheBestMusic-Respaldo/respaldo_otbm.json (renombrados, marcadas, listas, todas las letras, notas del Bloc, reglas y ajustes) con restauración en 1 toque al reinstalar.\n"
+                + "• Orden alfabético por Intérprete → Título, Título A–Z y Fecha de descarga.\n\n"
+                + "v4.9 — Pantalla Explorar ultralimpia\n"
                 + "• Una sola fila clara y en el orden exacto que pediste: «Audio (N)» · «Videos (N)» · «Carpetas (N)» · «Herramientas» (con la cantidad real al lado de cada uno).\n"
                 + "• Se quitó la segunda fila de botones y los demás chips de la portada para que se vea limpia y rápida como Files.\n"
                 + "• Todo lo que se movió quedó reunido y ordenado en 3 secciones dentro de «Herramientas» (Biblioteca y vistas, Letras y accesos rápidos, y Organización y utilidades). No se eliminó ni una sola función.\n"
@@ -9116,7 +9159,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         menu.addView(makeMenuRow("👯  Buscar canciones duplicadas", cPrimary, new View.OnClickListener() {
             @Override public void onClick(View v) { dlg.dismiss(); showDuplicatesDialog(); }
         }));
-        menu.addView(makeMenuRow("✨  Limpiar nombres «basura»", cGreen, new View.OnClickListener() {
+        menu.addView(makeMenuRow("✨  Limpiar nombres ahora (auto + respaldo)", cGreen, new View.OnClickListener() {
             @Override public void onClick(View v) { dlg.dismiss(); showCleanNamesDialog(); }
         }));
         menu.addView(makeMenuRow("🩺  Salud de tu biblioteca", cText, new View.OnClickListener() {
@@ -9257,8 +9300,54 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         showRoundedDialog(dlg, box);
     }
 
+    private static class CleanPreviewItem {
+        final Song song;
+        final String oldName;
+        final NameCleaner.CleanResult clean;
+        boolean selected = true;
+        boolean isDuplicate = false;
+
+        CleanPreviewItem(Song song, String oldName, NameCleaner.CleanResult clean) {
+            this.song = song;
+            this.oldName = oldName;
+            this.clean = clean;
+        }
+    }
+
+    private List<CleanPreviewItem> buildCleanPreviewList(List<Song> songs) {
+        List<CleanPreviewItem> out = new ArrayList<>();
+        if (songs == null) return out;
+        List<String> rules = prefs.getCustomCleanRules();
+        List<String> allCleanNames = new ArrayList<>();
+        List<Long> allIds = new ArrayList<>();
+        for (Song s : songs) {
+            String id3A = s.artist;
+            String id3T = s.originalTitle;
+            if ("mp3".equals(s.extension) && s.path != null && !s.path.isEmpty()) {
+                Mp3TagEditor.Id3Pair p = Mp3TagEditor.readId3ArtistTitle(new java.io.File(s.path));
+                if (p != null) {
+                    if (!NameCleaner.isUnknownArtist(p.artist)) id3A = p.artist;
+                    if (!NameCleaner.isUnknownTitle(p.title)) id3T = p.title;
+                }
+            }
+            NameCleaner.CleanResult cr = NameCleaner.clean(s.title, id3A, id3T, s.path, rules);
+            allCleanNames.add(cr.displayName);
+            allIds.add(s.id);
+            if (cr.changed) {
+                out.add(new CleanPreviewItem(s, s.title, cr));
+            }
+        }
+        // Marca posibles duplicados tras la limpieza (sin borrar ni fusionar nada)
+        List<NameCleaner.DuplicateEntry> dups = NameCleaner.findPostCleanDuplicates(allCleanNames, allIds);
+        java.util.Set<Long> dupIds = new java.util.HashSet<>();
+        for (NameCleaner.DuplicateEntry d : dups) dupIds.addAll(d.songIds);
+        for (CleanPreviewItem item : out) {
+            if (dupIds.contains(item.song.id)) item.isDuplicate = true;
+        }
+        return out;
+    }
+
     private void showCleanNamesDialog() {
-        final List<LibraryTools.RenameSuggestion> list = LibraryTools.buildCleanSuggestions(allSongs);
         final Dialog dlg = new Dialog(this);
         dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout box = new LinearLayout(this);
@@ -9267,72 +9356,165 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
 
         TextView t = new TextView(this);
-        t.setText("✨ Limpiar nombres (" + list.size() + ")");
+        t.setText("✨ Limpieza automática de nombres");
         t.setTextSize(17);
         t.setTypeface(null, Typeface.BOLD);
         t.setTextColor(cText);
         box.addView(t);
 
-        if (list.isEmpty()) {
-            TextView emp = new TextView(this);
-            emp.setText("¡Tus canciones ya tienen nombres limpios! No se encontraron textos basura como (Official Video) o ytmp3.");
-            emp.setTextSize(13);
-            emp.setTextColor(cGreen);
-            emp.setPadding(0, dp(14), 0, dp(14));
-            box.addView(emp);
-        } else {
-            TextView hint = new TextView(this);
-            hint.setText("Vista previa antes → después. Solo cambia el nombre visual (puedes restaurar el original cuando quieras).");
-            hint.setTextSize(11);
-            hint.setTextColor(cTextMuted);
-            hint.setPadding(0, dp(4), 0, dp(8));
-            box.addView(hint);
+        TextView fmtTv = new TextView(this);
+        fmtTv.setText("Tu formato: «Bryan Adams - Heaven» · «Bryan Adams - Please For Give Me (Techo Remix)». Todo 100% local en tu celular.");
+        fmtTv.setTextSize(11);
+        fmtTv.setTextColor(cTextMuted);
+        fmtTv.setPadding(0, dp(3), 0, dp(10));
+        box.addView(fmtTv);
 
-            ScrollView sv = new ScrollView(this);
-            LinearLayout inner = new LinearLayout(this);
-            inner.setOrientation(LinearLayout.VERTICAL);
-            for (final LibraryTools.RenameSuggestion rs : list) {
-                final TextView row = new TextView(this);
-                row.setText("✓ " + rs.oldTitle + "\n→ " + rs.newTitle);
-                row.setTextSize(12);
-                row.setTextColor(cText);
-                row.setPadding(dp(10), dp(8), dp(10), dp(8));
-                row.setBackground(roundRect(cPrimarySoft, 10, 0, 0));
-                row.setOnClickListener(new View.OnClickListener() {
+        // Selector de los 2 modos
+        final boolean physical = prefs.isCleanRenamePhysical();
+        LinearLayout modeRow = new LinearLayout(this);
+        modeRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams mrLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mrLp.bottomMargin = dp(8);
+
+        TextView modeVisual = makeSmallPill(
+                !physical ? "✓ Solo pantalla" : "Solo pantalla",
+                !physical ? cPrimarySoft : cSurfaceAlt, !physical ? cPrimary : cTextMuted);
+        modeVisual.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                prefs.setCleanRenamePhysical(false);
+                BackupManager.scheduleExternalBackup(MainActivity.this, prefs, db, songById);
+                dlg.dismiss();
+                showCleanNamesDialog();
+            }
+        });
+        modeRow.addView(modeVisual, makePillLp(1f, dp(6)));
+
+        TextView modePhys = makeSmallPill(
+                physical ? "✓ Archivo + MP3 ID3" : "Archivo + MP3 ID3",
+                physical ? cGreenSoft : cSurfaceAlt, physical ? cGreen : cTextMuted);
+        modePhys.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                prefs.setCleanRenamePhysical(true);
+                BackupManager.scheduleExternalBackup(MainActivity.this, prefs, db, songById);
+                dlg.dismiss();
+                showCleanNamesDialog();
+            }
+        });
+        modeRow.addView(modePhys, makePillLp(1.15f, 0));
+        box.addView(modeRow, mrLp);
+
+        TextView modeInfo = new TextView(this);
+        modeInfo.setText(physical
+                ? "Modo activo: renombra el archivo físico en tu celular, escribe las etiquetas internas del MP3 (respaldando las originales) y guarda respaldo en Descargas/OnlyTheBestMusic-Respaldo."
+                : "Modo activo: muestra los nombres limpios en pantalla sin tocar tus archivos físicos (por defecto). Siempre respalda los renombrados fuera de la app.");
+        modeInfo.setTextSize(11);
+        modeInfo.setTextColor(physical ? cGreen : cTextMuted);
+        modeInfo.setPadding(dp(10), dp(7), dp(10), dp(7));
+        modeInfo.setBackground(roundRect(cBg, 10, cBorder, Math.max(1, dp(0.5f))));
+        LinearLayout.LayoutParams miLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        miLp.bottomMargin = dp(10);
+        box.addView(modeInfo, miLp);
+
+        // Toggle auto-limpieza de canciones nuevas
+        final boolean autoOn = prefs.isAutoCleanEnabled();
+        TextView autoBtn = makeMenuRow(
+                autoOn ? "✓  Auto-limpiar canciones nuevas: ACTIVADO" : "○  Auto-limpiar canciones nuevas: APAGADO",
+                autoOn ? cGreen : cTextMuted,
+                new View.OnClickListener() {
                     @Override public void onClick(View v) {
-                        rs.selected = !rs.selected;
-                        row.setText((rs.selected ? "✓ " : "○ ") + rs.oldTitle + "\n→ " + rs.newTitle);
-                        row.setBackground(roundRect(rs.selected ? cPrimarySoft : cSurfaceAlt, 10, 0, 0));
+                        prefs.setAutoCleanEnabled(!prefs.isAutoCleanEnabled());
+                        BackupManager.scheduleExternalBackup(MainActivity.this, prefs, db, songById);
+                        dlg.dismiss();
+                        showCleanNamesDialog();
                     }
                 });
-                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                rlp.bottomMargin = dp(6);
-                inner.addView(row, rlp);
-            }
-            sv.addView(inner);
-            box.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(300)));
+        box.addView(autoBtn);
 
-            TextView apply = makeMenuRow("✨  Aplicar limpieza seleccionada", Color.WHITE, new View.OnClickListener() {
-                @Override public void onClick(View v) {
-                    int n = 0;
-                    for (LibraryTools.RenameSuggestion rs : list) {
-                        if (!rs.selected) continue;
-                        prefs.setCustomTitle(rs.song.id, rs.newTitle);
-                        rs.song.title = rs.newTitle;
-                        n++;
+        // Botón principal: Limpiar nombres ahora (con vista previa y barra de progreso)
+        TextView cleanNowBtn = makeMenuRow("✨  Limpiar nombres ahora (vista previa)", Color.WHITE, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                showCleanPreviewDialog();
+            }
+        });
+        cleanNowBtn.setGravity(Gravity.CENTER);
+        cleanNowBtn.setBackground(roundRect(cPrimary, 12, 0, 0));
+        box.addView(cleanNowBtn);
+
+        // Deshacer última limpieza
+        final boolean hasUndo = !prefs.getLastCleanUndoJson().isEmpty();
+        TextView undoBtn = makeMenuRow(
+                hasUndo ? "↩  Deshacer última limpieza" : "↩  Deshacer última limpieza (sin cambios aún)",
+                hasUndo ? Color.parseColor("#E37400") : cTextMuted,
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        if (!hasUndo) {
+                            Toast.makeText(MainActivity.this, "No hay una limpieza reciente para deshacer", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        dlg.dismiss();
+                        undoLastClean();
                     }
-                    db.syncSongs(rawDeviceSongs);
-                    dlg.dismiss();
-                    refreshCurrentView();
-                    updateMiniPlayer();
-                    Toast.makeText(MainActivity.this, n + " nombres limpiados ✓", Toast.LENGTH_SHORT).show();
-                }
-            });
-            apply.setGravity(Gravity.CENTER);
-            apply.setBackground(roundRect(cGreen, 12, 0, 0));
-            box.addView(apply);
-        }
+                });
+        box.addView(undoBtn);
+
+        // Reglas personalizadas
+        int rulesCount = prefs.getCustomCleanRules().size();
+        box.addView(makeMenuRow("⚙  Reglas personalizadas (" + rulesCount + " textos a quitar)", cText, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                showCustomCleanRulesDialog();
+            }
+        }));
+
+        // Posibles duplicados después de limpiar
+        List<String> cn = new ArrayList<>();
+        List<Long> cid = new ArrayList<>();
+        for (Song s : allSongs) { cn.add(s.title); cid.add(s.id); }
+        final int dupCount = NameCleaner.findPostCleanDuplicates(cn, cid).size();
+        box.addView(makeMenuRow("⚠  Posibles duplicados tras limpiar (" + dupCount + ")",
+                dupCount > 0 ? Color.parseColor("#D93025") : cTextMuted,
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        dlg.dismiss();
+                        showPostCleanDuplicatesDialog();
+                    }
+                }));
+
+        // Respaldo externo (Capa 3)
+        box.addView(makeMenuRow("💾  Guardar respaldo en Descargas ahora", cGreen, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        try {
+                            BackupManager.saveAutoBackup(MainActivity.this, prefs, db, songById);
+                            runOnUiThread(new Runnable() {
+                                @Override public void run() {
+                                    Toast.makeText(MainActivity.this,
+                                            "Respaldo guardado en Descargas/OnlyTheBestMusic-Respaldo ✓", Toast.LENGTH_LONG).show();
+                                }
+                            });
+                        } catch (final Throwable ex) {
+                            runOnUiThread(new Runnable() {
+                                @Override public void run() {
+                                    Toast.makeText(MainActivity.this, "Error al respaldar: " + ex.getMessage(), Toast.LENGTH_LONG).show();
+                                }
+                            });
+                        }
+                    }
+                }).start();
+            }
+        }));
+
+        box.addView(makeMenuRow("♻  Restaurar desde Descargas/OnlyTheBestMusic-Respaldo", cPrimary, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                runExternalBackupRestore(false);
+            }
+        }));
+
         TextView close = new TextView(this);
         close.setText("Cerrar");
         close.setGravity(Gravity.CENTER);
@@ -9344,6 +9526,569 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         });
         box.addView(close);
         showRoundedDialog(dlg, box);
+    }
+
+    private void showCleanPreviewDialog() {
+        final List<CleanPreviewItem> list = buildCleanPreviewList(allSongs);
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(18), dp(18), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView t = new TextView(this);
+        t.setText("✨ Vista previa (" + list.size() + " canciones)");
+        t.setTextSize(17);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(cText);
+        box.addView(t);
+
+        if (list.isEmpty()) {
+            TextView emp = new TextView(this);
+            emp.setText("¡Tu biblioteca ya cumple tu formato exacto! No se encontraron nombres para limpiar.");
+            emp.setTextSize(13);
+            emp.setTextColor(cGreen);
+            emp.setPadding(0, dp(14), 0, dp(14));
+            box.addView(emp);
+        } else {
+            final boolean doPhysical = prefs.isCleanRenamePhysical();
+            TextView hint = new TextView(this);
+            hint.setText("Desmarca las que NO quieras cambiar. "
+                    + (doPhysical ? "Se renombrará el archivo físico + etiquetas MP3 + respaldo."
+                    : "Se actualizarán en pantalla + respaldo externo."));
+            hint.setTextSize(11);
+            hint.setTextColor(cTextMuted);
+            hint.setPadding(0, dp(3), 0, dp(8));
+            box.addView(hint);
+
+            LinearLayout selRow = new LinearLayout(this);
+            selRow.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams srLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            srLp.bottomMargin = dp(8);
+            final List<TextView> rowViews = new ArrayList<>();
+
+            TextView allBtn = makeSmallPill("✓ Marcar todas", cSurfaceAlt, cPrimary);
+            TextView noneBtn = makeSmallPill("○ Ninguna", cSurfaceAlt, cTextMuted);
+            selRow.addView(allBtn, makePillLp(1f, dp(6)));
+            selRow.addView(noneBtn, makePillLp(1f, 0));
+            box.addView(selRow, srLp);
+
+            ScrollView sv = new ScrollView(this);
+            LinearLayout inner = new LinearLayout(this);
+            inner.setOrientation(LinearLayout.VERTICAL);
+            for (final CleanPreviewItem item : list) {
+                final TextView row = new TextView(this);
+                final Runnable paint = new Runnable() {
+                    @Override public void run() {
+                        String dupTag = item.isDuplicate ? "  [⚠ Posible duplicado]" : "";
+                        row.setText((item.selected ? "✓ " : "○ ") + item.oldName + "\n→ " + item.clean.displayName + dupTag);
+                        row.setBackground(roundRect(item.selected ? (item.isDuplicate ? Color.parseColor("#3B2D1F") : cPrimarySoft) : cSurfaceAlt, 10, 0, 0));
+                        row.setTextColor(item.isDuplicate && item.selected ? Color.parseColor("#FDD663") : cText);
+                    }
+                };
+                paint.run();
+                row.setTextSize(12);
+                row.setPadding(dp(10), dp(8), dp(10), dp(8));
+                row.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        item.selected = !item.selected;
+                        paint.run();
+                    }
+                });
+                rowViews.add(row);
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rlp.bottomMargin = dp(5);
+                inner.addView(row, rlp);
+            }
+            allBtn.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    for (int i = 0; i < list.size(); i++) {
+                        list.get(i).selected = true;
+                        String dupTag = list.get(i).isDuplicate ? "  [⚠ Posible duplicado]" : "";
+                        rowViews.get(i).setText("✓ " + list.get(i).oldName + "\n→ " + list.get(i).clean.displayName + dupTag);
+                        rowViews.get(i).setBackground(roundRect(list.get(i).isDuplicate ? Color.parseColor("#3B2D1F") : cPrimarySoft, 10, 0, 0));
+                    }
+                }
+            });
+            noneBtn.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    for (int i = 0; i < list.size(); i++) {
+                        list.get(i).selected = false;
+                        String dupTag = list.get(i).isDuplicate ? "  [⚠ Posible duplicado]" : "";
+                        rowViews.get(i).setText("○ " + list.get(i).oldName + "\n→ " + list.get(i).clean.displayName + dupTag);
+                        rowViews.get(i).setBackground(roundRect(cSurfaceAlt, 10, 0, 0));
+                    }
+                }
+            });
+            sv.addView(inner);
+            int maxH = Math.min((int) (getResources().getDisplayMetrics().heightPixels * 0.48f), dp(330));
+            box.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxH));
+
+            TextView apply = makeMenuRow("✨  Aplicar limpieza seleccionada", Color.WHITE, new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    List<CleanPreviewItem> chosen = new ArrayList<>();
+                    for (CleanPreviewItem item : list) {
+                        if (item.selected) chosen.add(item);
+                    }
+                    if (chosen.isEmpty()) {
+                        Toast.makeText(MainActivity.this, "Marca al menos una canción", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    dlg.dismiss();
+                    if (doPhysical && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        // Pedir permiso de escritura en lote una sola vez si el teléfono lo requiere
+                        List<Uri> uris = new ArrayList<>();
+                        for (CleanPreviewItem item : chosen) {
+                            if (item.song.contentUri != null && "content".equals(item.song.contentUri.getScheme())) {
+                                uris.add(item.song.contentUri);
+                            }
+                        }
+                        if (!uris.isEmpty()) {
+                            try {
+                                pendingCleanItems = new ArrayList<>(chosen);
+                                PendingIntent pi = MediaStore.createWriteRequest(getContentResolver(), uris);
+                                startIntentSenderForResult(pi.getIntentSender(), REQ_CLEAN_WRITE_PERM, null, 0, 0, 0);
+                                return;
+                            } catch (Throwable ignored) {}
+                        }
+                    }
+                    executeCleanBatchWithProgress(chosen, doPhysical);
+                }
+            });
+            apply.setGravity(Gravity.CENTER);
+            apply.setBackground(roundRect(cGreen, 12, 0, 0));
+            LinearLayout.LayoutParams apLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            apLp.topMargin = dp(8);
+            box.addView(apply, apLp);
+        }
+
+        TextView close = new TextView(this);
+        close.setText("Volver");
+        close.setGravity(Gravity.CENTER);
+        close.setTextColor(cTextMuted);
+        close.setTypeface(null, Typeface.BOLD);
+        close.setPadding(dp(10), dp(8), dp(10), dp(4));
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); showCleanNamesDialog(); }
+        });
+        box.addView(close);
+        showRoundedDialog(dlg, box);
+    }
+
+    private void executeCleanBatchWithProgress(final List<CleanPreviewItem> batch, final boolean doPhysical) {
+        final Dialog pDlg = new Dialog(this);
+        pDlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        pDlg.setCancelable(false);
+        LinearLayout pBox = new LinearLayout(this);
+        pBox.setOrientation(LinearLayout.VERTICAL);
+        pBox.setPadding(dp(22), dp(20), dp(22), dp(20));
+        pBox.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView pTitle = new TextView(this);
+        pTitle.setText(doPhysical ? "Limpiando nombres, archivos y etiquetas…" : "Limpiando nombres…");
+        pTitle.setTextSize(15);
+        pTitle.setTypeface(null, Typeface.BOLD);
+        pTitle.setTextColor(cText);
+        pBox.addView(pTitle);
+
+        final ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(Math.max(1, batch.size()));
+        bar.setProgress(0);
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bLp.topMargin = dp(12);
+        bLp.bottomMargin = dp(8);
+        pBox.addView(bar, bLp);
+
+        final TextView pStatus = new TextView(this);
+        pStatus.setText("0 / " + batch.size());
+        pStatus.setTextSize(12);
+        pStatus.setTextColor(cTextMuted);
+        pBox.addView(pStatus);
+
+        showRoundedDialog(pDlg, pBox);
+
+        new Thread(new Runnable() {
+            @Override public void run() {
+                org.json.JSONArray undoArr = new org.json.JSONArray();
+                int visualOk = 0;
+                int physOk = 0;
+                int tagOk = 0;
+
+                for (int i = 0; i < batch.size(); i++) {
+                    final CleanPreviewItem item = batch.get(i);
+                    final int step = i + 1;
+                    try {
+                        // Guardar instantánea exacta para Deshacer
+                        org.json.JSONObject uo = new org.json.JSONObject();
+                        uo.put("song_id", item.song.id);
+                        uo.put("old_title", item.oldName);
+                        uo.put("orig_artist", item.song.artist);
+                        uo.put("orig_path", item.song.path);
+                        uo.put("uri", item.song.contentUri != null ? item.song.contentUri.toString() : "");
+                        uo.put("did_physical", false);
+
+                        prefs.setCustomTitle(item.song.id, item.clean.displayName);
+                        prefs.saveCleanHistoryEntry(item.song.id, item.oldName, item.clean.displayName, item.clean.artist);
+                        prefs.markSongAutoCleaned(item.song.id, true);
+                        item.song.title = item.clean.displayName;
+                        Song canon = songById.get(item.song.id);
+                        if (canon != null) canon.title = item.clean.displayName;
+                        if (db != null) db.updateSongTitle(item.song.id, item.clean.displayName);
+                        visualOk++;
+
+                        if (doPhysical) {
+                            PhysicalRenamer.RenameResult rr = PhysicalRenamer.applyPhysicalAndTags(
+                                    MainActivity.this, prefs, item.song,
+                                    item.clean.artist, item.clean.title,
+                                    item.clean.fileBaseName, true);
+                            if (rr.physicalRenamed) {
+                                physOk++;
+                                uo.put("did_physical", true);
+                                uo.put("new_path", rr.newPath);
+                            }
+                            if (rr.tagsWritten) tagOk++;
+                        }
+                        undoArr.put(uo);
+                    } catch (Throwable ignored) {}
+
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            bar.setProgress(step);
+                            pStatus.setText(step + " / " + batch.size() + " · " + item.clean.displayName);
+                        }
+                    });
+                }
+
+                prefs.setLastCleanUndoJson(undoArr.toString());
+                try {
+                    BackupManager.saveAutoBackup(MainActivity.this, prefs, db, songById);
+                } catch (Throwable ignored) {}
+
+                final int fv = visualOk, fp = physOk, ft = tagOk;
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        try { pDlg.dismiss(); } catch (Throwable ignored) {}
+                        if (doPhysical) {
+                            loadSongsFromDevice();
+                        } else {
+                            refreshCurrentView();
+                            updateMiniPlayer();
+                        }
+                        String msg = doPhysical
+                                ? (fv + " limpiadas · " + fp + " archivos renombrados · " + ft + " MP3 etiquetados · Respaldo ✓")
+                                : (fv + " nombres limpiados y respaldados en Descargas ✓");
+                        Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void undoLastClean() {
+        final String undoRaw = prefs.getLastCleanUndoJson();
+        if (undoRaw == null || undoRaw.isEmpty()) return;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                int count = 0;
+                boolean anyPhys = false;
+                try {
+                    org.json.JSONArray arr = new org.json.JSONArray(undoRaw);
+                    for (int i = 0; i < arr.length(); i++) {
+                        org.json.JSONObject uo = arr.optJSONObject(i);
+                        if (uo == null) continue;
+                        long sid = uo.optLong("song_id", -1L);
+                        String oldTitle = uo.optString("old_title", "");
+                        if (sid <= 0 || oldTitle.isEmpty()) continue;
+                        Song s = songById.get(sid);
+                        if (oldTitle.equals(s != null ? s.originalTitle : "")) {
+                            prefs.setCustomTitle(sid, null);
+                        } else {
+                            prefs.setCustomTitle(sid, oldTitle);
+                        }
+                        if (s != null) s.title = oldTitle;
+                        if (db != null) db.updateSongTitle(sid, oldTitle);
+                        if (uo.optBoolean("did_physical", false)) {
+                            String uriStr = uo.optString("uri", "");
+                            Uri u = uriStr.isEmpty() ? null : Uri.parse(uriStr);
+                            if (PhysicalRenamer.restorePhysicalName(
+                                    MainActivity.this, u, uo.optString("new_path", ""),
+                                    uo.optString("orig_path", ""),
+                                    uo.optString("orig_artist", ""), oldTitle)) {
+                                anyPhys = true;
+                            }
+                        }
+                        count++;
+                    }
+                    prefs.setLastCleanUndoJson("");
+                    BackupManager.saveAutoBackup(MainActivity.this, prefs, db, songById);
+                } catch (Throwable ignored) {}
+                final int fc = count;
+                final boolean fPhys = anyPhys;
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (fPhys) loadSongsFromDevice();
+                        else { refreshCurrentView(); updateMiniPlayer(); }
+                        Toast.makeText(MainActivity.this, "↩ Se restauraron " + fc + " nombres anteriores ✓", Toast.LENGTH_LONG).show();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void showCustomCleanRulesDialog() {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(18), dp(18), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView t = new TextView(this);
+        t.setText("⚙ Reglas personalizadas");
+        t.setTextSize(17);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(cText);
+        box.addView(t);
+
+        TextView sub = new TextView(this);
+        sub.setText("Escribe una palabra o texto por línea para que el reproductor lo elimine SIEMPRE de tus títulos.");
+        sub.setTextSize(12);
+        sub.setTextColor(cTextMuted);
+        sub.setPadding(0, dp(3), 0, dp(8));
+        box.addView(sub);
+
+        final EditText et = new EditText(this);
+        et.setHint("Ejemplos:\nDJ Fulano Promo\nMiPaginaWeb.com\n(Exclusivo)");
+        et.setText(prefs.getCustomCleanRulesRaw());
+        et.setGravity(Gravity.TOP | Gravity.START);
+        et.setTextSize(13);
+        et.setTextColor(cText);
+        et.setHintTextColor(cTextMuted);
+        et.setMinLines(5);
+        et.setMaxLines(9);
+        et.setPadding(dp(12), dp(10), dp(12), dp(10));
+        et.setBackground(roundRect(cBg, 12, cBorder, Math.max(1, dp(0.75f))));
+        box.addView(et, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView save = makeMenuRow("💾  Guardar reglas", Color.WHITE, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                List<String> parsed = NameCleaner.parseCustomRules(et.getText().toString());
+                prefs.setCustomCleanRules(parsed);
+                BackupManager.scheduleExternalBackup(MainActivity.this, prefs, db, songById);
+                dlg.dismiss();
+                Toast.makeText(MainActivity.this, parsed.size() + " reglas guardadas y respaldadas ✓", Toast.LENGTH_SHORT).show();
+                showCleanNamesDialog();
+            }
+        });
+        save.setGravity(Gravity.CENTER);
+        save.setBackground(roundRect(cGreen, 12, 0, 0));
+        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sLp.topMargin = dp(10);
+        box.addView(save, sLp);
+
+        TextView back = new TextView(this);
+        back.setText("Volver");
+        back.setGravity(Gravity.CENTER);
+        back.setTextColor(cTextMuted);
+        back.setPadding(dp(8), dp(8), dp(8), dp(2));
+        back.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); showCleanNamesDialog(); }
+        });
+        box.addView(back);
+        showRoundedDialog(dlg, box);
+    }
+
+    private void showPostCleanDuplicatesDialog() {
+        List<String> cn = new ArrayList<>();
+        List<Long> cid = new ArrayList<>();
+        for (Song s : allSongs) { cn.add(s.title); cid.add(s.id); }
+        final List<NameCleaner.DuplicateEntry> dups = NameCleaner.findPostCleanDuplicates(cn, cid);
+
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(18), dp(18), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView t = new TextView(this);
+        t.setText("⚠ Posibles duplicados (" + dups.size() + ")");
+        t.setTextSize(17);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(cText);
+        box.addView(t);
+
+        if (dups.isEmpty()) {
+            TextView ok = new TextView(this);
+            ok.setText("¡No hay dos canciones con el mismo nombre limpio!");
+            ok.setTextColor(cGreen);
+            ok.setTextSize(13);
+            ok.setPadding(0, dp(12), 0, dp(12));
+            box.addView(ok);
+        } else {
+            TextView sub = new TextView(this);
+            sub.setText("Nunca se borran ni se fusionan solas. Revísalas y decide tú:");
+            sub.setTextSize(11);
+            sub.setTextColor(cTextMuted);
+            sub.setPadding(0, dp(3), 0, dp(8));
+            box.addView(sub);
+
+            ScrollView sv = new ScrollView(this);
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            for (NameCleaner.DuplicateEntry d : dups) {
+                StringBuilder sb = new StringBuilder();
+                sb.append("• ").append(d.cleanName).append(" (").append(d.songIds.size()).append(" archivos)");
+                for (Long id : d.songIds) {
+                    Song sg = songById.get(id);
+                    if (sg != null) {
+                        sb.append("\n   ").append(sg.folder).append(" · ").append(sg.getFormattedDuration())
+                                .append(" · ").append(AudioTechInfo.formatBytes(sg.sizeBytes));
+                    }
+                }
+                TextView row = new TextView(this);
+                row.setText(sb.toString());
+                row.setTextSize(12);
+                row.setTextColor(cText);
+                row.setPadding(dp(10), dp(8), dp(10), dp(8));
+                row.setBackground(roundRect(cBg, 10, cBorder, Math.max(1, dp(0.6f))));
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rlp.bottomMargin = dp(6);
+                col.addView(row, rlp);
+            }
+            sv.addView(col);
+            box.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(300)));
+        }
+
+        TextView close = new TextView(this);
+        close.setText("Volver");
+        close.setGravity(Gravity.CENTER);
+        close.setTextColor(cTextMuted);
+        close.setTypeface(null, Typeface.BOLD);
+        close.setPadding(dp(10), dp(8), dp(10), dp(4));
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); showCleanNamesDialog(); }
+        });
+        box.addView(close);
+        showRoundedDialog(dlg, box);
+    }
+
+    private void maybePromptRestoreFromExternalBackup() {
+        if (extBackupCheckedOnce || allSongs.isEmpty()) return;
+        extBackupCheckedOnce = true;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final BackupManager.ExternalBackupPreview prev = BackupManager.detectExternalBackup(MainActivity.this);
+                if (prev == null) return;
+                String handled = prefs.getExternalBackupHandledStamp();
+                // Solo ofrecer restauración automática si es una instalación fresca o hay un respaldo nuevo sin aplicar
+                boolean freshApp = markedIds.isEmpty() && playlists.isEmpty() && prefs.exportAllCustomTitles().isEmpty();
+                if (!freshApp || prev.stamp.equals(handled)) return;
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (isFinishing() || isDestroyed()) return;
+                        showRestoreExternalBackupDialog(prev);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void showRestoreExternalBackupDialog(final BackupManager.ExternalBackupPreview prev) {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(18), dp(20), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView t = new TextView(this);
+        t.setText("♻ ¡Encontramos tu respaldo!");
+        t.setTextSize(18);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(cGreen);
+        box.addView(t);
+
+        TextView info = new TextView(this);
+        info.setText("Ubicación: " + prev.locationLabel + "\n\n"
+                + "Contiene:\n"
+                + "• " + prev.renamesCount + " nombres limpios\n"
+                + "• " + prev.markedCount + " canciones marcadas\n"
+                + "• " + prev.playlistsCount + " listas\n"
+                + "• " + prev.lyricsCount + " letras sincronizadas\n"
+                + "• " + prev.notesCount + " notas del Bloc\n"
+                + "• " + prev.rulesCount + " reglas personalizadas\n\n"
+                + "¿Quieres restaurarlo todo con un solo toque?");
+        info.setTextSize(13);
+        info.setTextColor(cText);
+        info.setPadding(0, dp(8), 0, dp(12));
+        box.addView(info);
+
+        TextView okBtn = makeMenuRow("♻  Restaurar todo ahora", Color.WHITE, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                runExternalBackupRestore(true);
+            }
+        });
+        okBtn.setGravity(Gravity.CENTER);
+        okBtn.setBackground(roundRect(cGreen, 12, 0, 0));
+        box.addView(okBtn);
+
+        TextView later = new TextView(this);
+        later.setText("Ahora no");
+        later.setGravity(Gravity.CENTER);
+        later.setTextColor(cTextMuted);
+        later.setPadding(dp(10), dp(10), dp(10), dp(2));
+        later.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                prefs.setExternalBackupHandledStamp(prev.stamp);
+                dlg.dismiss();
+            }
+        });
+        box.addView(later);
+        showRoundedDialog(dlg, box);
+    }
+
+    private void runExternalBackupRestore(final boolean autoTriggered) {
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    final BackupManager.RestoreSummary sum = BackupManager.restoreFromLatestAutoBackup(
+                            MainActivity.this, prefs, db, songById);
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            markedIds = prefs.loadMarkedIds();
+                            hiddenIds = prefs.loadHiddenIds();
+                            playlists = db.loadPlaylists();
+                            applyPalette();
+                            loadSongsFromDevice();
+                            Toast.makeText(MainActivity.this,
+                                    "Restaurado ✓ (" + sum.renamesCount + " nombres, " + sum.markedCount
+                                            + " marcadas, " + sum.playlistsCount + " listas, "
+                                            + sum.lyricsCount + " letras, " + sum.notesCount + " notas)",
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    });
+                } catch (final Throwable ex) {
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            if (!autoTriggered) {
+                                Toast.makeText(MainActivity.this,
+                                        "No se encontró respaldo en Descargas/OnlyTheBestMusic-Respaldo",
+                                        Toast.LENGTH_LONG).show();
+                            }
+                        }
+                    });
+                }
+            }
+        }).start();
     }
 
     private void showHealthScanDialog() {

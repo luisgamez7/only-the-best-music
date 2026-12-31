@@ -120,11 +120,15 @@ import com.otbm.music.CrashGuard;
 import com.otbm.music.LyricsNoteHelper;
 import com.otbm.music.LyricsParser;
 import com.otbm.music.LyricsVoiceHelper;
+import com.otbm.music.Mp3TagEditor;
+import com.otbm.music.NameCleaner;
 import com.otbm.music.ParametricEqHelper;
 import com.otbm.music.SafeVaultManager;
 import com.otbm.music.SearchHelper;
+import com.otbm.music.Song;
 import com.otbm.music.TitleTranslator;
 import com.otbm.music.YouTubeLinkHelper;
+import java.util.Arrays;
 import java.util.List;
 
 public class OtbmValidatorTest {
@@ -241,6 +245,83 @@ public class OtbmValidatorTest {
         String rep = CrashGuard.formatCrashReport("main", sampleEx, "4.8", "Infinix Hot 20 (Android 12)");
         check("CrashGuard formatCrashReport fields", rep.contains("v4.8") && rep.contains("Infinix Hot 20") && rep.contains("Hilo: main") && rep.contains("IllegalStateException"), "report");
 
+        // --- NameCleaner (v5.0) ---
+        NameCleaner.CleanResult r1 = NameCleaner.clean(
+                "01 - bryan.adams - HEAVEN (Official Video) [320kbps].mp3", "", "",
+                "01 - bryan.adams - HEAVEN (Official Video) [320kbps].mp3", null);
+        check("NameCleaner exact Bryan Adams - Heaven",
+                "Bryan Adams - Heaven".equals(r1.displayName) && "Bryan Adams".equals(r1.artist) && "Heaven".equals(r1.title),
+                "got=" + r1.displayName);
+
+        NameCleaner.CleanResult r1b = NameCleaner.clean(
+                "01 - bryan.adams_HEAVEN (Official Video) [320kbps].mp3", "", "",
+                "01 - bryan.adams_HEAVEN (Official Video) [320kbps].mp3", null);
+        check("NameCleaner strips leading track without inventing artist",
+                "".equals(r1b.artist) && "Bryan Adams Heaven".equals(r1b.displayName),
+                "got=" + r1b.artist + " / " + r1b.displayName);
+
+        NameCleaner.CleanResult r2 = NameCleaner.clean(
+                "BRYAN ADAMS - PLEASE FOR GIVE ME (techo remix) [Audio Oficial] y2mate.com.mp3",
+                "", "", "BRYAN ADAMS - PLEASE FOR GIVE ME (techo remix) [Audio Oficial] y2mate.com.mp3", null);
+        check("NameCleaner exact remix preserved in Title Case",
+                "Bryan Adams - Please For Give Me (Techo Remix)".equals(r2.displayName),
+                "got=" + r2.displayName);
+
+        NameCleaner.CleanResult r3 = NameCleaner.clean(
+                "cancion_sin_artista_descargar_HD.mp3", "<unknown>", "",
+                "cancion_sin_artista_descargar_HD.mp3", null);
+        check("NameCleaner never invents unknown artist",
+                "".equals(r3.artist) && "Cancion Sin Artista".equals(r3.displayName),
+                "got=" + r3.artist + " / " + r3.displayName);
+
+        NameCleaner.CleanResult r4 = NameCleaner.clean(
+                "archivo_mal_nombrado.mp3", "bryan adams", "please for give me (techo remix)",
+                "archivo_mal_nombrado.mp3", null);
+        check("NameCleaner ID3 priority over filename",
+                "Bryan Adams - Please For Give Me (Techo Remix)".equals(r4.displayName),
+                "got=" + r4.displayName);
+
+        NameCleaner.CleanResult r5 = NameCleaner.clean(
+                "shakira - antologia DJ_PROMO_VIP (en vivo) [www.sitio.com].mp3", "", "",
+                "shakira - antologia DJ_PROMO_VIP (en vivo) [www.sitio.com].mp3",
+                Arrays.asList("DJ_PROMO_VIP"));
+        check("NameCleaner custom rule & live variant",
+                "Shakira - Antologia (En Vivo)".equals(r5.displayName),
+                "got=" + r5.displayName);
+
+        List<NameCleaner.DuplicateEntry> dList = NameCleaner.findPostCleanDuplicates(
+                Arrays.asList("Bryan Adams - Heaven", "Queen - Radio Ga Ga", "bryan adams - heaven"),
+                Arrays.asList(10L, 20L, 30L));
+        check("NameCleaner detects post-clean duplicates without deleting",
+                dList.size() == 1 && dList.get(0).songIds.size() == 2,
+                "dups=" + dList.size());
+
+        check("NameCleaner artist-then-title comparator",
+                NameCleaner.compareByArtistThenTitle("Bryan Adams - Heaven", "Bryan Adams", "Bryan Adams - Summer", "Bryan Adams") < 0
+                && NameCleaner.compareByArtistThenTitle("Adele - Hello", "Adele", "Bryan Adams - Heaven", "Bryan Adams") < 0,
+                "sort order");
+
+        String k1 = NameCleaner.buildStableSongKey("Bryan Adams - Heaven", 243123L);
+        String k2 = NameCleaner.buildStableSongKey("bryan adams - heaven", 243900L);
+        check("NameCleaner stable key survives ID change", k1.equals(k2), k1 + " vs " + k2);
+
+        // --- Mp3TagEditor ID3v2.3 binary roundtrip (v5.0 Layer 2) ---
+        try {
+            byte[] fakeAudio = new byte[]{0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, (byte) 0x88};
+            byte[] written = Mp3TagEditor.writeArtistTitleBytes(fakeAudio, "Bryan Adams", "Please For Give Me (Techo Remix)");
+            Mp3TagEditor.Id3Pair readBack = Mp3TagEditor.readId3ArtistTitle(written);
+            boolean audioPreserved = true;
+            for (int i = 0; i < fakeAudio.length; i++) {
+                if (written[written.length - fakeAudio.length + i] != fakeAudio[i]) audioPreserved = false;
+            }
+            check("MP3 ID3v2.3 write/read roundtrip & intact audio",
+                    readBack != null && "Bryan Adams".equals(readBack.artist)
+                            && "Please For Give Me (Techo Remix)".equals(readBack.title) && audioPreserved,
+                    "readBack=" + (readBack == null ? "null" : readBack.artist + " - " + readBack.title));
+        } catch (Throwable t) {
+            check("MP3 ID3v2.3 write/read roundtrip & intact audio", false, t.getMessage());
+        }
+
         if (fail > 0) {
             System.out.println("UNIT SUMMARY: " + pass + " passed, " + fail + " failed");
             System.exit(1);
@@ -255,9 +336,12 @@ EOF
       src/com/otbm/music/CrashGuard.java \
       src/com/otbm/music/LyricsNoteHelper.java \
       src/com/otbm/music/LyricsVoiceHelper.java \
+      src/com/otbm/music/Mp3TagEditor.java \
+      src/com/otbm/music/NameCleaner.java \
       src/com/otbm/music/ParametricEqHelper.java \
       src/com/otbm/music/SafeVaultManager.java \
       src/com/otbm/music/SearchHelper.java \
+      src/com/otbm/music/Song.java \
       src/com/otbm/music/TitleTranslator.java \
       src/com/otbm/music/LyricsParser.java \
       src/com/otbm/music/YouTubeLinkHelper.java \

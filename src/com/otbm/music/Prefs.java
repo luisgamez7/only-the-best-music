@@ -32,6 +32,7 @@ public class Prefs {
 
     public static final int SORT_NAME = 0;
     public static final int SORT_RECENT = 1;
+    public static final int SORT_ARTIST_TITLE = 2;
 
     private final SharedPreferences sp;
     private final SharedPreferences titlesSp;
@@ -611,5 +612,106 @@ public class Prefs {
 
     public void setVideoSubDelayMs(int ms) {
         sp.edit().putInt("video_sub_delay_ms", Math.max(-30000, Math.min(30000, ms))).apply();
+    }
+
+    // ---- v5.0: Limpieza automática, formato estricto y persistencia en 3 capas ----
+    public boolean isAutoCleanEnabled() {
+        return sp.getBoolean("clean_auto_enabled", true);
+    }
+
+    public void setAutoCleanEnabled(boolean enabled) {
+        sp.edit().putBoolean("clean_auto_enabled", enabled).apply();
+    }
+
+    /** false = solo mostrar nombre limpio en pantalla (defecto); true = renombrar archivo físico + ID3. */
+    public boolean isCleanRenamePhysical() {
+        return sp.getBoolean("clean_rename_physical", false);
+    }
+
+    public void setCleanRenamePhysical(boolean physical) {
+        sp.edit().putBoolean("clean_rename_physical", physical).apply();
+    }
+
+    public String getCustomCleanRulesRaw() {
+        return sp.getString("clean_custom_rules", "");
+    }
+
+    public void setCustomCleanRulesRaw(String raw) {
+        sp.edit().putString("clean_custom_rules", raw == null ? "" : raw).apply();
+    }
+
+    public java.util.List<String> getCustomCleanRules() {
+        return NameCleaner.parseCustomRules(getCustomCleanRulesRaw());
+    }
+
+    public void setCustomCleanRules(java.util.List<String> rules) {
+        setCustomCleanRulesRaw(NameCleaner.joinCustomRules(rules));
+    }
+
+    public String getLastCleanUndoJson() {
+        return sp.getString("clean_last_undo_json", "");
+    }
+
+    public void setLastCleanUndoJson(String json) {
+        sp.edit().putString("clean_last_undo_json", json == null ? "" : json).apply();
+    }
+
+    public void saveOriginalTagBackup(long songId, String origArtist, String origTitle, String origPath) {
+        String key = "orig_tag_" + songId;
+        if (sp.contains(key)) return; // Conserva siempre el respaldo más antiguo (etiquetas originales reales)
+        String val = (origArtist == null ? "" : origArtist.replace("\t", " ")) + "\t"
+                + (origTitle == null ? "" : origTitle.replace("\t", " ")) + "\t"
+                + (origPath == null ? "" : origPath.replace("\t", " "));
+        sp.edit().putString(key, val).apply();
+    }
+
+    public String getOriginalTagBackup(long songId) {
+        return sp.getString("orig_tag_" + songId, "");
+    }
+
+    public boolean isSongAutoCleaned(long songId) {
+        return sp.getBoolean("auto_cleaned_" + songId, false);
+    }
+
+    public void markSongAutoCleaned(long songId, boolean done) {
+        sp.edit().putBoolean("auto_cleaned_" + songId, done).apply();
+    }
+
+    public String getExternalBackupHandledStamp() {
+        return sp.getString("ext_backup_handled_stamp", "");
+    }
+
+    public void setExternalBackupHandledStamp(String stamp) {
+        sp.edit().putString("ext_backup_handled_stamp", stamp == null ? "" : stamp).apply();
+    }
+
+    public long getLastExternalBackupWriteMs() {
+        return sp.getLong("ext_backup_last_write_ms", 0L);
+    }
+
+    public void setLastExternalBackupWriteMs(long ms) {
+        sp.edit().putLong("ext_backup_last_write_ms", ms).apply();
+    }
+
+    public void saveCleanHistoryEntry(long songId, String oldName, String cleanName, String cleanArtist) {
+        try {
+            org.json.JSONObject obj = getCleanHistoryMapJson();
+            org.json.JSONObject entry = new org.json.JSONObject();
+            entry.put("old", oldName == null ? "" : oldName);
+            entry.put("clean", cleanName == null ? "" : cleanName);
+            entry.put("artist", cleanArtist == null ? "" : cleanArtist);
+            obj.put(String.valueOf(songId), entry);
+            sp.edit().putString("clean_history_map", obj.toString()).apply();
+        } catch (Throwable ignored) {}
+    }
+
+    public org.json.JSONObject getCleanHistoryMapJson() {
+        String raw = sp.getString("clean_history_map", "");
+        if (raw == null || raw.isEmpty()) return new org.json.JSONObject();
+        try {
+            return new org.json.JSONObject(raw);
+        } catch (Throwable ignored) {
+            return new org.json.JSONObject();
+        }
     }
 }
