@@ -76,29 +76,107 @@ public class Mp3TagEditor {
         }
     }
 
-    /** Lee únicamente la cabecera ID3v2 (TPE1 y TIT2) sin cargar todo el archivo MP3 en memoria. */
+    /**
+     * Lee únicamente TPE1 (intérprete) y TIT2 (título) en streaming frame por frame.
+     * Salta carátulas APIC y demás frames sin cargar megabytes en memoria,
+     * y se detiene en cuanto encuentra ambos campos.
+     */
     public static Id3Pair readId3ArtistTitle(File file) {
-        if (file == null || !file.exists() || !file.canRead()) return null;
-        try (FileInputStream fis = new FileInputStream(file)) {
-            byte[] hdr = new byte[10];
-            if (fis.read(hdr) != 10) return null;
-            if (hdr[0] != 'I' || hdr[1] != 'D' || hdr[2] != '3') return null;
-            int version = hdr[3] & 0xFF;
-            if (version != 3 && version != 4) return null;
-            int tagSize = readSynchSafe(hdr, 6);
-            if (tagSize <= 0 || tagSize > 2 * 1024 * 1024) return null;
-            byte[] full = new byte[10 + tagSize];
-            System.arraycopy(hdr, 0, full, 0, 10);
-            int read = 0;
-            while (read < tagSize) {
-                int r = fis.read(full, 10 + read, tagSize - read);
-                if (r <= 0) break;
-                read += r;
+        if (file == null) return null;
+        try {
+            if (!file.exists() || !file.canRead()) return null;
+            try (FileInputStream fis = new FileInputStream(file)) {
+                byte[] hdr = new byte[10];
+                if (readFully(fis, hdr, 0, 10) != 10) return null;
+                if (hdr[0] != 'I' || hdr[1] != 'D' || hdr[2] != '3') return null;
+                int version = hdr[3] & 0xFF;
+                if (version != 3 && version != 4) return null;
+                int flags = hdr[5] & 0xFF;
+                int tagSize = readSynchSafe(hdr, 6);
+                if (tagSize <= 0 || tagSize > 32 * 1024 * 1024) return null;
+
+                int remaining = tagSize;
+                // Saltar cabecera extendida si existe (bit 6 = 0x40)
+                if ((flags & 0x40) != 0 && remaining >= 4) {
+                    byte[] extHdr = new byte[4];
+                    if (readFully(fis, extHdr, 0, 4) != 4) return null;
+                    remaining -= 4;
+                    int extSize = (version == 4) ? readSynchSafe(extHdr, 0) : readInt32(extHdr, 0);
+                    int toSkip = (version == 4) ? (extSize - 4) : extSize;
+                    if (toSkip < 0 || toSkip > remaining) return null;
+                    if (skipFully(fis, toSkip) < toSkip) return null;
+                    remaining -= toSkip;
+                }
+
+                String artist = "";
+                String title = "";
+                byte[] fhdr = new byte[10];
+                byte[] textBuf = null;
+                int framesSeen = 0;
+
+                while (remaining >= 10 && framesSeen < 128) {
+                    if (readFully(fis, fhdr, 0, 10) != 10) break;
+                    remaining -= 10;
+                    framesSeen++;
+                    if (fhdr[0] == 0 && fhdr[1] == 0 && fhdr[2] == 0 && fhdr[3] == 0) break;
+
+                    int size = (version == 4) ? readSynchSafe(fhdr, 4) : readInt32(fhdr, 4);
+                    if (size <= 0 || size > remaining) break;
+
+                    boolean isTpe1 = (fhdr[0] == 'T' && fhdr[1] == 'P' && fhdr[2] == 'E' && fhdr[3] == '1');
+                    boolean isTit2 = (fhdr[0] == 'T' && fhdr[1] == 'I' && fhdr[2] == 'T' && fhdr[3] == '2');
+
+                    if ((isTpe1 || isTit2) && size <= 8192) {
+                        if (textBuf == null || textBuf.length < size) {
+                            textBuf = new byte[size];
+                        }
+                        if (readFully(fis, textBuf, 0, size) != size) break;
+                        byte[] frameBody = new byte[size];
+                        System.arraycopy(textBuf, 0, frameBody, 0, size);
+                        String decoded = decodeTextFrame(frameBody);
+                        if (isTpe1 && !decoded.isEmpty()) artist = decoded;
+                        else if (isTit2 && !decoded.isEmpty()) title = decoded;
+                        remaining -= size;
+                        if (!artist.isEmpty() && !title.isEmpty()) break;
+                    } else {
+                        long skipped = skipFully(fis, size);
+                        if (skipped < size) break;
+                        remaining -= size;
+                    }
+                }
+                if (artist.isEmpty() && title.isEmpty()) return null;
+                return new Id3Pair(artist, title);
             }
-            return readId3ArtistTitle(full);
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    private static int readFully(InputStream is, byte[] buf, int off, int len) throws Exception {
+        int total = 0;
+        while (total < len) {
+            int r = is.read(buf, off + total, len - total);
+            if (r <= 0) break;
+            total += r;
+        }
+        return total;
+    }
+
+    private static long skipFully(InputStream is, long n) throws Exception {
+        long remaining = n;
+        byte[] drain = null;
+        while (remaining > 0) {
+            long s = is.skip(remaining);
+            if (s > 0) {
+                remaining -= s;
+            } else {
+                if (drain == null) drain = new byte[1024];
+                int r = is.read(drain, 0, (int) Math.min(drain.length, remaining));
+                if (r <= 0) break;
+                remaining -= r;
+            }
+        }
+        return n - remaining;
     }
 
     public static Id3Pair readId3ArtistTitle(byte[] mp3Bytes) {

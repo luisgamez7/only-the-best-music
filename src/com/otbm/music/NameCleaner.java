@@ -93,7 +93,7 @@ public final class NameCleaner {
                     + "lyrics?|letra|320|128|256|192|kbps|download|descargar|gratis|promo|new|nuevo|estreno)+\\s*$");
 
     private static final Pattern LEADING_TRACK_PAT = Pattern.compile(
-            "^(?:(?:track|pista|cd\\d*)\\s*[-._]?\\s*)?\\d{1,3}\\s*(?:[-._)]\\s+|\\.\\s*|\\)\\s*|_\\s*)+(?=\\p{L})",
+            "^(?:(?:track|pista|cd\\d*)\\s*[-._]?\\s*)?\\d{1,3}\\s*(?:[-._)]\\s*)+(?=\\p{L})",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
 
     private static final Pattern SEPARATORS_PAT = Pattern.compile("\\s+[–—−-]\\s+");
@@ -125,6 +125,10 @@ public final class NameCleaner {
 
         boolean hasId3Artist = !isUnknownArtist(id3Artist);
         boolean hasId3Title = !isUnknownTitle(id3Title);
+        // Evita duplicar cuando el artista es exactamente igual al título (ej. "01 - 01" o tag mal copiado)
+        if (hasId3Artist && hasId3Title && equalsLoose(id3Artist, id3Title)) {
+            hasId3Artist = false;
+        }
 
         // Si el título ID3 ya contiene "Artista - Canción", lo separamos para no duplicar
         if (hasId3Title) {

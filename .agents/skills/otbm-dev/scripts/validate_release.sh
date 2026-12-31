@@ -322,6 +322,54 @@ public class OtbmValidatorTest {
             check("MP3 ID3v2.3 write/read roundtrip & intact audio", false, t.getMessage());
         }
 
+        // --- v5.1 Regression: Streaming ID3v2 reader skips huge >3MB APIC cover frame ---
+        try {
+            byte[] hugeApic = new byte[3 * 1024 * 1024]; // 3 MB dummy cover
+            hugeApic[0] = 0x00;
+            hugeApic[1] = 'i';
+            java.io.ByteArrayOutputStream tag = new java.io.ByteArrayOutputStream();
+            java.io.ByteArrayOutputStream body = new java.io.ByteArrayOutputStream();
+            // APIC frame first
+            body.write(new byte[]{'A','P','I','C'});
+            int al = hugeApic.length;
+            body.write((al >> 24) & 0xFF); body.write((al >> 16) & 0xFF); body.write((al >> 8) & 0xFF); body.write(al & 0xFF);
+            body.write(0); body.write(0);
+            body.write(hugeApic);
+            // TPE1 frame
+            byte[] aBytes = "\u0003Queen".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            body.write(new byte[]{'T','P','E','1',0,0,0,(byte)aBytes.length,0,0});
+            body.write(aBytes);
+            // TIT2 frame
+            byte[] tBytes = "\u0003Radio Ga Ga".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            body.write(new byte[]{'T','I','T','2',0,0,0,(byte)tBytes.length,0,0});
+            body.write(tBytes);
+            byte[] b = body.toByteArray();
+            tag.write(new byte[]{'I','D','3',3,0,0,
+                    (byte)((b.length >> 21) & 0x7F), (byte)((b.length >> 14) & 0x7F),
+                    (byte)((b.length >> 7) & 0x7F), (byte)(b.length & 0x7F)});
+            tag.write(b);
+            java.io.File tmpMp3 = java.io.File.createTempFile("otbm_stream_test_", ".mp3");
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(tmpMp3)) {
+                fos.write(tag.toByteArray());
+                fos.write(new byte[]{1,2,3,4});
+            }
+            Mp3TagEditor.Id3Pair streamed = Mp3TagEditor.readId3ArtistTitle(tmpMp3);
+            tmpMp3.delete();
+            check("MP3 streaming reader skips 3MB APIC & reads TPE1/TIT2",
+                    streamed != null && "Queen".equals(streamed.artist) && "Radio Ga Ga".equals(streamed.title),
+                    "streamed=" + (streamed == null ? "null" : streamed.artist + " - " + streamed.title));
+        } catch (Throwable t) {
+            check("MP3 streaming reader skips 3MB APIC & reads TPE1/TIT2", false, t.getMessage());
+        }
+
+        // --- v5.1 Regression: NameCleaner never duplicates artist == title ---
+        NameCleaner.CleanResult rSame = NameCleaner.clean("01.mp3", "01", "01", "01.mp3", null);
+        check("NameCleaner avoids 01 - 01 duplicate",
+                !"01 - 01".equals(rSame.displayName) && "01".equals(rSame.displayName),
+                "got=" + rSame.displayName);
+        NameCleaner.CleanResult rLongTrack = NameCleaner.clean("01. . . . . . . . . . . . . . !", "", "", "01. . . . . . . . . . . . . . !", null);
+        check("NameCleaner handles repeated separators cleanly", rLongTrack.displayName != null && !rLongTrack.displayName.isEmpty(), "empty");
+
         if (fail > 0) {
             System.out.println("UNIT SUMMARY: " + pass + " passed, " + fail + " failed");
             System.exit(1);

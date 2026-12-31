@@ -92,6 +92,8 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     private static final int REQ_CLEAN_WRITE_PERM = 320;
     private List<CleanPreviewItem> pendingCleanItems = new ArrayList<>();
     private boolean extBackupCheckedOnce = false;
+    private volatile boolean initialScanInProgress = false;
+    private volatile boolean id3EnrichRunning = false;
 
     private static final int TAB_EXPLORE = 0;
     private static final int TAB_MARKED = 1;
@@ -1145,6 +1147,19 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         } catch (Throwable t) {
             CrashGuard.recordHandledError(this, "Backup", t);
         }
+        initialScanInProgress = true;
+        // Mostrar de inmediato la caché de SQLite si aún no tenemos canciones en memoria
+        if (rawDeviceSongs.isEmpty() && db != null) {
+            try {
+                List<Song> cached = db.loadCachedSongs();
+                if (cached != null && !cached.isEmpty()) {
+                    rawDeviceSongs = cached;
+                    rebuildVisibleSongs();
+                } else {
+                    refreshCurrentView();
+                }
+            } catch (Throwable ignored) {}
+        }
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -1154,6 +1169,16 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 } catch (Throwable t) {
                     CrashGuard.recordHandledError(MainActivity.this, "ScanThread", t);
                     tmp = new ArrayList<>();
+                }
+                // Si el escaneo devolvió vacío pero hay canciones guardadas en SQLite, no vaciar la pantalla
+                if (tmp.isEmpty() && db != null) {
+                    try {
+                        List<Song> cached = db.loadCachedSongs();
+                        if (cached != null && !cached.isEmpty()) {
+                            tmp = cached;
+                            AppLog.log(MainActivity.this, "ScanFallback", "MediaStore vacío; mostrando " + cached.size() + " de caché SQLite");
+                        }
+                    } catch (Throwable ignored) {}
                 }
                 int vCount = -1;
                 try {
@@ -1169,6 +1194,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
+                        initialScanInProgress = false;
                         if (isFinishing() || isDestroyed()) return;
                         try {
                             if (scannedVideoCount >= 0) cachedVideoCount = scannedVideoCount;
@@ -1187,6 +1213,35 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                             }
 
                             rebuildVisibleSongs();
+
+                            // Capa 2 (v5.1): enriquecer en segundo plano con ID3v2 en streaming SIN bloquear la lista
+                            if (!scanned.isEmpty() && !id3EnrichRunning) {
+                                id3EnrichRunning = true;
+                                final List<Song> id3Snap = new ArrayList<>(scanned);
+                                new Thread(new Runnable() {
+                                    @Override public void run() {
+                                        int updated = 0;
+                                        try {
+                                            updated = MusicScanner.enrichSongsFromId3Tags(MainActivity.this, id3Snap);
+                                        } catch (Throwable ignored) {
+                                        } finally {
+                                            id3EnrichRunning = false;
+                                        }
+                                        if (updated > 0) {
+                                            final int u = updated;
+                                            runOnUiThread(new Runnable() {
+                                                @Override public void run() {
+                                                    if (isFinishing() || isDestroyed()) return;
+                                                    try {
+                                                        AppLog.log(MainActivity.this, "ID3", "Etiquetas limpias recuperadas: " + u);
+                                                        rebuildVisibleSongs();
+                                                    } catch (Throwable ignored) {}
+                                                }
+                                            });
+                                        }
+                                    }
+                                }).start();
+                            }
 
                             // Si el teléfono acaba de reiniciar y MediaStore aún no termina de indexar, reintenta 1 vez
                             if (scanned.isEmpty() && !bootRetryScheduled) {
@@ -1439,7 +1494,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         titleWrap.addView(appTitle);
 
         TextView verBadge = new TextView(this);
-        verBadge.setText("v5.0");
+        verBadge.setText("v5.1");
         verBadge.setTextSize(10);
         verBadge.setTypeface(null, Typeface.BOLD);
         verBadge.setTextColor(cGreen);
@@ -1816,13 +1871,40 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 emptyTextView.setText("Esta lista está vacía.\nUsa el menú ⋮ en cualquier canción para añadirla aquí.");
             } else {
                 emptyTextView.setText(allSongs.isEmpty()
-                        ? "No se encontraron canciones guardadas en el teléfono."
+                        ? (initialScanInProgress
+                            ? "Escaneando tu música…\nUn momento por favor."
+                            : "No se encontraron canciones guardadas en el teléfono.")
                         : "No hay resultados para «" + searchQuery + "».");
             }
             emptyTextView.setVisibility(currentSongList.isEmpty() ? View.VISIBLE : View.GONE);
         }
 
         page.addView(emptyTextView);
+        if (!searching && !initialScanInProgress && allSongs.isEmpty()
+                && (exploreMode == MODE_AUDIO || exploreMode == MODE_FOLDERS
+                || exploreMode == MODE_ALBUMS || exploreMode == MODE_ARTISTS || exploreMode == MODE_GENRES)) {
+            LinearLayout emptyActions = new LinearLayout(this);
+            emptyActions.setOrientation(LinearLayout.HORIZONTAL);
+            emptyActions.setGravity(Gravity.CENTER);
+            emptyActions.setPadding(dp(16), 0, dp(16), dp(12));
+            TextView retryBtn = makeFilterChip("🔄 Reintentar escaneo", true);
+            retryBtn.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    bootRetryScheduled = false;
+                    loadSongsFromDevice();
+                }
+            });
+            emptyActions.addView(retryBtn);
+            TextView diagBtn = makeFilterChip("📋 Ver diagnóstico", false);
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            dlp.leftMargin = dp(8);
+            diagBtn.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { showErrorLogDialog(); }
+            });
+            emptyActions.addView(diagBtn, dlp);
+            page.addView(emptyActions);
+        }
         page.addView(activeListView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -8430,7 +8512,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 updatePlayerDialogContent();
             }
         }));
-        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v5.0)", cText, new View.OnClickListener() {
+        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v5.1)", cText, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 dlg.dismiss();
                 showAboutChangelogDialog();
@@ -8696,7 +8778,14 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     }
 
     private void showAboutChangelogDialog() {
-        String log = "v5.0 — Limpieza automática de nombres y Persistencia en 3 capas\n"
+        String log = "v5.1 — Corrección urgente de biblioteca vacía\n"
+                + "• Escaneo inicial otra vez instantáneo: se sacó la lectura de disco de etiquetas MP3 (ID3) fuera del escaneo principal para que toda tu música aparezca al abrir la app.\n"
+                + "• Nuevo lector ID3v2 en streaming: lee únicamente intérprete/título y salta carátulas grandes (APIC) sin cargar megabytes en memoria, corriendo en segundo plano después de mostrar la lista.\n"
+                + "• Escritura en lote O(N): se eliminaron miles de reescrituras JSON seguidas que podían trabar el primer arranque de la v5.0 con bibliotecas grandes.\n"
+                + "• Protección por canción: si un archivo individual tiene datos raros, ya nunca detiene el escaneo del resto.\n"
+                + "• Respaldo de caché SQLite, mensaje «Escaneando tu música…», botón «🔄 Reintentar escaneo», botón «📋 Ver diagnóstico» y conteo exacto en Registro de errores.\n"
+                + "• Mejora en limpieza automática: se evita duplicar «01 - 01» cuando el artista es igual al título y se simplificó el filtro de números de pista.\n\n"
+                + "v5.0 — Limpieza automática de nombres y Persistencia en 3 capas\n"
                 + "• Formato exacto en toda palabra (Title Case estricto): «Bryan Adams - Heaven» y variantes/remixes entre paréntesis «Bryan Adams - Please For Give Me (Techo Remix)». Sin minúsculas sueltas, sin MAYÚSCULAS completas, sin guiones bajos ni puntos entre palabras.\n"
                 + "• Limpieza automática al detectar canciones nuevas + botón «✨ Limpiar nombres ahora» con vista previa editable, barra de progreso, aviso de posibles duplicados (sin borrar nada) y «↩ Deshacer última limpieza».\n"
                 + "• 2 modos en ajustes: (a) solo mostrar limpio en pantalla (por defecto) y (b) renombrar el archivo físico + escribir etiquetas ID3v2.3 (intérprete y título) respaldando antes las originales.\n"

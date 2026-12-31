@@ -123,11 +123,16 @@ Reproductor de música local para Android (**gratis**, **rápido**, **sin intern
     1. **Archivo físico renombrado** en tu celular (`Bryan Adams - Heaven.mp3`).
     2. **Etiquetas internas ID3v2.3** (`TPE1` / `TIT2`) escritas dentro del MP3 (respaldando antes las originales), leídas primero al reinstalar.
     3. **Respaldo automático visible fuera de la app** en `Descargas/OnlyTheBestMusic-Respaldo/respaldo_otbm.json` (renombrados, marcadas, listas, **todas las letras sincronizadas**, notas del Bloc, reglas y ajustes) con **restauración en 1 toque** al reinstalar.
+- **Corrección urgente de biblioteca vacía (v5.1):**
+  - **Escaneo inicial instantáneo otra vez:** se sacó la lectura de disco de etiquetas MP3 (ID3) fuera del escaneo principal y se eliminó la reescritura JSON `O(N²)` por canción (`saveAutoCleanBatch`).
+  - **Nuevo lector ID3v2 en streaming (`Mp3TagEditor`):** lee únicamente `TPE1`/`TIT2` saltando carátulas grandes (`APIC`) sin cargar megabytes en memoria, ejecutándose en segundo plano **después** de mostrar toda la lista.
+  - **Blindaje por canción + respaldo de caché + diagnóstico:** un archivo raro ya nunca detiene el escaneo del resto; si MediaStore demora o devuelve vacío, muestra la caché de SQLite, indicador **«Escaneando tu música…»**, botones **`🔄 Reintentar escaneo`** / **`📋 Ver diagnóstico`** y conteo exacto en **Registro de errores**.
+  - **Limpieza más precisa:** evita duplicar `01 - 01` cuando artista y título son iguales y simplifica el filtro de números de pista.
 - **Privacidad y permisos:** desde `v2.4` (Bloque 5) solicita permisos de red solo para streams, DLNA/FTP, Cast TV, buscar actualizaciones y control/envío Wi-Fi. Desde `v3.0` también solicita `WRITE_SETTINGS` opcional solo si decides configurar un recorte como tono de llamada. Si prefieres la app 100% offline (sin permiso de internet), puedes quedarte con [v2.3](https://github.com/luisgamez7/only-the-best-music/raw/main/descargas/OnlyTheBestMusic-v2.3.apk) (Bloques 1 al 4).
 
 ## Cómo descargar e instalar en Android
-1. **Descarga recomendada (`v5.0` para Infinix Hot 20 y Android moderno `arm64-v8a`, ~22 MB):** [OnlyTheBestMusic-v5.0-arm64.apk](https://github.com/luisgamez7/only-the-best-music/raw/main/descargas/OnlyTheBestMusic-v5.0-arm64.apk)
-   *(Otros equipos: [v5.0 32-bit armv7](https://github.com/luisgamez7/only-the-best-music/raw/main/descargas/OnlyTheBestMusic-v5.0-armv7.apk) · [v4.9 arm64](https://github.com/luisgamez7/only-the-best-music/raw/main/descargas/OnlyTheBestMusic-v4.9-arm64.apk) · [v4.8 arm64](https://github.com/luisgamez7/only-the-best-music/raw/main/descargas/OnlyTheBestMusic-v4.8-arm64.apk) · [v3.0 (ligera 205 KB)](https://github.com/luisgamez7/only-the-best-music/raw/main/descargas/OnlyTheBestMusic-v3.0.apk))*
-2. En tu teléfono abre **Files** → **Descargas** → toca **OnlyTheBestMusic-v5.0-arm64.apk**.
+1. **Descarga recomendada (`v5.1` para Infinix Hot 20 y Android moderno `arm64-v8a`, ~22 MB):** [OnlyTheBestMusic-v5.1-arm64.apk](https://github.com/luisgamez7/only-the-best-music/raw/main/descargas/OnlyTheBestMusic-v5.1-arm64.apk)
+   *(Otros equipos: [v5.1 32-bit armv7](https://github.com/luisgamez7/only-the-best-music/raw/main/descargas/OnlyTheBestMusic-v5.1-armv7.apk) · [v5.0 arm64](https://github.com/luisgamez7/only-the-best-music/raw/main/descargas/OnlyTheBestMusic-v5.0-arm64.apk) · [v4.9 arm64](https://github.com/luisgamez7/only-the-best-music/raw/main/descargas/OnlyTheBestMusic-v4.9-arm64.apk) · [v3.0 (ligera 205 KB)](https://github.com/luisgamez7/only-the-best-music/raw/main/descargas/OnlyTheBestMusic-v3.0.apk))*
+2. En tu teléfono abre **Files** → **Descargas** → toca **OnlyTheBestMusic-v5.1-arm64.apk**.
 3. Pulsa **Actualizar** (conserva tus marcas, listas, ajustes y nombres).
 4. Abre **Only The Best Music** y toca **Permitir** cuando te pida leer tu música y videos locales.

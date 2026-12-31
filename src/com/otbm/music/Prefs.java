@@ -714,4 +714,53 @@ public class Prefs {
             return new org.json.JSONObject();
         }
     }
+
+    /**
+     * Guarda en lote títulos limpios, historial y marcas auto_cleaned en una sola escritura O(N),
+     * evitando miles de .apply() y reescrituras JSON O(N²) durante el escaneo inicial.
+     */
+    public void saveAutoCleanBatch(java.util.Map<Long, String> newTitles,
+                                   java.util.Map<Long, String[]> newHistory,
+                                   java.util.List<Long> cleanedIds) {
+        try {
+            if (newTitles != null && !newTitles.isEmpty()) {
+                SharedPreferences.Editor ted = titlesSp.edit();
+                for (java.util.Map.Entry<Long, String> e : newTitles.entrySet()) {
+                    String val = e.getValue();
+                    if (e.getKey() != null && val != null && !val.trim().isEmpty()) {
+                        ted.putString(String.valueOf(e.getKey()), val.trim());
+                    }
+                }
+                ted.apply();
+            }
+
+            boolean hasHist = newHistory != null && !newHistory.isEmpty();
+            boolean hasIds = cleanedIds != null && !cleanedIds.isEmpty();
+            if (!hasHist && !hasIds) return;
+
+            SharedPreferences.Editor ed = sp.edit();
+            if (hasHist) {
+                org.json.JSONObject obj = getCleanHistoryMapJson();
+                for (java.util.Map.Entry<Long, String[]> e : newHistory.entrySet()) {
+                    if (e.getKey() == null || e.getValue() == null || e.getValue().length < 3) continue;
+                    org.json.JSONObject entry = new org.json.JSONObject();
+                    entry.put("old", e.getValue()[0] == null ? "" : e.getValue()[0]);
+                    entry.put("clean", e.getValue()[1] == null ? "" : e.getValue()[1]);
+                    entry.put("artist", e.getValue()[2] == null ? "" : e.getValue()[2]);
+                    obj.put(String.valueOf(e.getKey()), entry);
+                }
+                ed.putString("clean_history_map", obj.toString());
+            }
+            if (hasIds) {
+                for (Long id : cleanedIds) {
+                    if (id != null) ed.putBoolean("auto_cleaned_" + id, true);
+                }
+            }
+            ed.apply();
+        } catch (Throwable ignored) {}
+    }
+
+    public java.util.Map<String, String> getCustomTitlesSnapshot() {
+        return exportAllCustomTitles();
+    }
 }

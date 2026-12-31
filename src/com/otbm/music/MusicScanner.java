@@ -91,10 +91,34 @@ public class MusicScanner {
                 ? MediaStore.Audio.Media.DATE_ADDED + " DESC"
                 : MediaStore.Audio.Media.TITLE + " COLLATE NOCASE ASC";
 
+        long tStart = System.currentTimeMillis();
+        int totalRows = 0;
+        int skipSize = 0;
+        int skipNotMusic = 0;
+        int rowErrors = 0;
+        String queryNote = "ok";
+
+        boolean autoCleanEnabled = false;
+        List<String> customRules = Collections.emptyList();
+        Map<String, String> existingTitles = Collections.emptyMap();
+        try {
+            autoCleanEnabled = prefs.isAutoCleanEnabled();
+            customRules = prefs.getCustomCleanRules();
+            existingTitles = prefs.getCustomTitlesSnapshot();
+        } catch (Throwable ignored) {}
+
+        Map<Long, String> batchTitles = new HashMap<>();
+        Map<Long, String[]> batchHistory = new HashMap<>();
+        List<Long> batchCleanedIds = new ArrayList<>();
+
         Cursor cursor = null;
         try {
             cursor = resolver.query(collection, projection, null, null, sortOrder);
-            if (cursor == null) return result;
+            if (cursor == null) {
+                queryNote = "cursor=null";
+                try { AppLog.log(context, "Scan", "query devolvió cursor=null"); } catch (Throwable ignored) {}
+                return result;
+            }
 
             int idCol = cursor.getColumnIndex(MediaStore.Audio.Media._ID);
             int titleCol = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE);
@@ -113,87 +137,96 @@ public class MusicScanner {
                     ? cursor.getColumnIndex(MediaStore.Audio.Media.GENRE) : -1;
 
             while (cursor.moveToNext()) {
-                long id = idCol >= 0 ? cursor.getLong(idCol) : 0;
-                long dur = durCol >= 0 ? cursor.getLong(durCol) : 0;
-                long size = sizeCol >= 0 ? cursor.getLong(sizeCol) : 0;
-                int isMusic = isMusicCol >= 0 ? cursor.getInt(isMusicCol) : 1;
-                String path = dataCol >= 0 ? cursor.getString(dataCol) : "";
-                String displayName = displayCol >= 0 ? cursor.getString(displayCol) : null;
-                String ext = Song.extractExtension(path, displayName);
+                totalRows++;
+                try {
+                    long id = idCol >= 0 ? cursor.getLong(idCol) : 0;
+                    long dur = durCol >= 0 ? cursor.getLong(durCol) : 0;
+                    long size = sizeCol >= 0 ? cursor.getLong(sizeCol) : 0;
+                    int isMusic = isMusicCol >= 0 ? cursor.getInt(isMusicCol) : 1;
+                    String path = dataCol >= 0 ? cursor.getString(dataCol) : "";
+                    String displayName = displayCol >= 0 ? cursor.getString(displayCol) : null;
+                    String ext = Song.extractExtension(path, displayName);
 
-                if (size <= 0) continue;
-                // Incluye formatos especiales (FLAC/APE/WV/MIDI/WMA) aunque MediaStore ponga IS_MUSIC=0
-                boolean specialFormat = ext.equals("flac") || ext.equals("opus") || ext.equals("wv")
-                        || ext.equals("ape") || ext.equals("wma") || ext.equals("aiff")
-                        || ext.equals("aif") || ext.equals("mid") || ext.equals("midi");
-                if (!specialFormat && isMusic == 0 && dur < 5000) continue;
+                    if (size <= 0) { skipSize++; continue; }
+                    // Incluye formatos especiales (FLAC/APE/WV/MIDI/WMA) aunque MediaStore ponga IS_MUSIC=0
+                    boolean specialFormat = ext.equals("flac") || ext.equals("opus") || ext.equals("wv")
+                            || ext.equals("ape") || ext.equals("wma") || ext.equals("aiff")
+                            || ext.equals("aif") || ext.equals("mid") || ext.equals("midi");
+                    if (!specialFormat && isMusic == 0 && dur < 5000) { skipNotMusic++; continue; }
 
-                String title = titleCol >= 0 ? cursor.getString(titleCol) : null;
-                if ((title == null || title.trim().isEmpty()) && displayName != null) {
-                    int dot = displayName.lastIndexOf('.');
-                    title = dot > 0 ? displayName.substring(0, dot) : displayName;
-                }
-                if (displayName != null && (title == null || title.equalsIgnoreCase("<unknown>"))) {
-                    int dot = displayName.lastIndexOf('.');
-                    title = dot > 0 ? displayName.substring(0, dot) : displayName;
-                }
-
-                String artist = artistCol >= 0 ? cursor.getString(artistCol) : "";
-                String album = albumCol >= 0 ? cursor.getString(albumCol) : "";
-                long albumId = albumIdCol >= 0 ? cursor.getLong(albumIdCol) : 0;
-                String genre = (genreCol >= 0) ? cursor.getString(genreCol) : genreByAudioId.get(id);
-                long dateAdded = dateCol >= 0 ? cursor.getLong(dateCol) : 0;
-                String relPath = relCol >= 0 ? cursor.getString(relCol) : null;
-                if (relPath == null || relPath.trim().isEmpty()) {
-                    relPath = deriveRelPathFromFullPath(path);
-                }
-
-                String folder = extractFolderName(path, relPath);
-                Uri contentUri = ContentUris.withAppendedId(collection, id);
-
-                Song song = new Song(id, title, artist, album, genre, albumId,
-                        folder, relPath, path, contentUri, dur, size, dateAdded);
-
-                // Capa 2 (v5.0): para MP3, priorizar las etiquetas internas TPE1/TIT2
-                // (si el usuario desinstaló/reinstaló o cambió el nombre del archivo, recupera el nombre limpio)
-                String id3Artist = artist;
-                String id3Title = title;
-                if ("mp3".equals(song.extension) && path != null && !path.isEmpty()) {
-                    Mp3TagEditor.Id3Pair id3 = Mp3TagEditor.readId3ArtistTitle(new File(path));
-                    if (id3 != null) {
-                        if (!NameCleaner.isUnknownArtist(id3.artist)) id3Artist = id3.artist;
-                        if (!NameCleaner.isUnknownTitle(id3.title)) id3Title = id3.title;
+                    String title = titleCol >= 0 ? cursor.getString(titleCol) : null;
+                    if ((title == null || title.trim().isEmpty()) && displayName != null) {
+                        int dot = displayName.lastIndexOf('.');
+                        title = dot > 0 ? displayName.substring(0, dot) : displayName;
                     }
-                }
-
-                String customTitle = prefs.getCustomTitle(id);
-                if (customTitle != null && !customTitle.trim().isEmpty()) {
-                    song.title = customTitle.trim();
-                } else if (!NameCleaner.isUnknownArtist(id3Artist) && !NameCleaner.isUnknownTitle(id3Title)
-                        && id3Title.equals(NameCleaner.toStrictTitleCase(id3Title))
-                        && id3Artist.equals(NameCleaner.toStrictTitleCase(id3Artist))) {
-                    // Ya venía escrito con formato limpio dentro del archivo MP3
-                    song.title = id3Artist + " - " + id3Title;
-                } else if (prefs.isAutoCleanEnabled() && !prefs.isSongAutoCleaned(id)) {
-                    // Limpieza automática de canciones nuevas detectadas en carpetas de música/descargas
-                    NameCleaner.CleanResult cr = NameCleaner.clean(
-                            song.originalTitle, id3Artist, id3Title,
-                            displayName != null ? displayName : path,
-                            prefs.getCustomCleanRules());
-                    if (cr.changed && !cr.displayName.isEmpty()) {
-                        song.title = cr.displayName;
-                        prefs.setCustomTitle(id, cr.displayName);
-                        prefs.saveCleanHistoryEntry(id, song.originalTitle, cr.displayName, cr.artist);
-                        prefs.markSongAutoCleaned(id, true);
+                    if (displayName != null && (title == null || title.equalsIgnoreCase("<unknown>"))) {
+                        int dot = displayName.lastIndexOf('.');
+                        title = dot > 0 ? displayName.substring(0, dot) : displayName;
                     }
+
+                    String artist = artistCol >= 0 ? cursor.getString(artistCol) : "";
+                    String album = albumCol >= 0 ? cursor.getString(albumCol) : "";
+                    long albumId = albumIdCol >= 0 ? cursor.getLong(albumIdCol) : 0;
+                    String genre = (genreCol >= 0) ? cursor.getString(genreCol) : genreByAudioId.get(id);
+                    long dateAdded = dateCol >= 0 ? cursor.getLong(dateCol) : 0;
+                    String relPath = relCol >= 0 ? cursor.getString(relCol) : null;
+                    if (relPath == null || relPath.trim().isEmpty()) {
+                        relPath = deriveRelPathFromFullPath(path);
+                    }
+
+                    String folder = extractFolderName(path, relPath);
+                    Uri contentUri = ContentUris.withAppendedId(collection, id);
+
+                    Song song = new Song(id, title, artist, album, genre, albumId,
+                            folder, relPath, path, contentUri, dur, size, dateAdded);
+
+                    // Escaneo inicial ultra-rápido: usa primero títulos guardados o etiquetas MediaStore (SIN I/O de disco).
+                    // Las etiquetas ID3v2 incrustadas en MP3 (Capa 2) se revisan en segundo plano después de mostrar la lista.
+                    try {
+                        String customTitle = existingTitles.get(String.valueOf(id));
+                        if (customTitle != null && !customTitle.trim().isEmpty()) {
+                            song.title = customTitle.trim();
+                        } else if (!NameCleaner.isUnknownArtist(artist) && !NameCleaner.isUnknownTitle(title)
+                                && title.equals(NameCleaner.toStrictTitleCase(title))
+                                && artist.equals(NameCleaner.toStrictTitleCase(artist))
+                                && !artist.equalsIgnoreCase(title)) {
+                            song.title = artist + " - " + title;
+                        } else if (autoCleanEnabled && !prefs.isSongAutoCleaned(id)) {
+                            NameCleaner.CleanResult cr = NameCleaner.clean(
+                                    song.originalTitle, artist, title,
+                                    displayName != null ? displayName : path,
+                                    customRules);
+                            if (cr.changed && !cr.displayName.isEmpty()) {
+                                song.title = cr.displayName;
+                                batchTitles.put(id, cr.displayName);
+                                batchHistory.put(id, new String[]{song.originalTitle, cr.displayName, cr.artist});
+                                batchCleanedIds.add(id);
+                            }
+                        }
+                    } catch (Throwable cleanErr) {
+                        // Si la limpieza falla en una canción rara, conservar siempre la canción original
+                        rowErrors++;
+                    }
+                    result.add(song);
+                } catch (Throwable rowErr) {
+                    rowErrors++;
                 }
-                result.add(song);
             }
         } catch (Throwable t) {
+            queryNote = "err=" + t.getClass().getSimpleName();
             CrashGuard.recordHandledError(context, "Scanner", t);
         } finally {
             if (cursor != null) {
                 try { cursor.close(); } catch (Throwable ignored) {}
+            }
+        }
+
+        // Guardar en lote UNA sola vez fuera del ciclo (O(N), sin trabar SharedPreferences)
+        if (!batchTitles.isEmpty() || !batchHistory.isEmpty() || !batchCleanedIds.isEmpty()) {
+            try {
+                prefs.saveAutoCleanBatch(batchTitles, batchHistory, batchCleanedIds);
+            } catch (Throwable t) {
+                CrashGuard.recordHandledError(context, "CleanBatch", t);
             }
         }
 
@@ -222,7 +255,64 @@ public class MusicScanner {
             }
         } catch (Throwable ignored) {}
 
+        try {
+            long elapsed = System.currentTimeMillis() - tStart;
+            AppLog.log(context, "Scan",
+                    "cursor=" + totalRows + " ok=" + result.size()
+                            + " skipSize=" + skipSize + " skipNoMusic=" + skipNotMusic
+                            + " err=" + rowErrors + " limpiadas=" + batchTitles.size()
+                            + " ms=" + elapsed + " " + queryNote);
+        } catch (Throwable ignored) {}
+
         return result;
+    }
+
+    /**
+     * Capa 2 (v5.1): pasada ligera y en streaming en segundo plano para recuperar nombres limpios
+     * guardados dentro de etiquetas ID3v2 (TPE1/TIT2) de archivos MP3 (tras reinstalar, etc.)
+     * SIN bloquear ni vaciar jamás la lista inicial.
+     */
+    public static int enrichSongsFromId3Tags(Context context, List<Song> songs) {
+        if (context == null || songs == null || songs.isEmpty()) return 0;
+        Prefs prefs = new Prefs(context);
+        Map<String, String> existingTitles = prefs.getCustomTitlesSnapshot();
+        Map<Long, String> newTitles = new HashMap<>();
+        int updated = 0;
+        int checked = 0;
+        final int MAX_CHECK = 1500;
+
+        for (Song song : songs) {
+            if (song == null || !"mp3".equals(song.extension)) continue;
+            if (song.path == null || song.path.isEmpty()) continue;
+            if (existingTitles.containsKey(String.valueOf(song.id))) continue;
+            if (checked >= MAX_CHECK) break;
+            checked++;
+            try {
+                Mp3TagEditor.Id3Pair id3 = Mp3TagEditor.readId3ArtistTitle(new File(song.path));
+                if (id3 == null) continue;
+                String a = id3.artist;
+                String t = id3.title;
+                if (!NameCleaner.isUnknownArtist(a) && !NameCleaner.isUnknownTitle(t)
+                        && !a.equalsIgnoreCase(t)
+                        && t.equals(NameCleaner.toStrictTitleCase(t))
+                        && a.equals(NameCleaner.toStrictTitleCase(a))) {
+                    String formatted = a + " - " + t;
+                    if (!formatted.equals(song.title)) {
+                        song.title = formatted;
+                        newTitles.put(song.id, formatted);
+                        updated++;
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        if (!newTitles.isEmpty()) {
+            try {
+                prefs.saveAutoCleanBatch(newTitles, null, null);
+                LibraryDb.get(context).syncSongs(songs);
+            } catch (Throwable ignored) {}
+        }
+        return updated;
     }
 
     private static Map<Long, String> loadGenresMapLegacy(ContentResolver resolver) {
