@@ -209,6 +209,130 @@ public final class NameCleaner {
         return s.trim();
     }
 
+    /**
+     * Compila un patrón seguro para un texto personalizado.
+     * Si wholeWord=true, evita cortar palabras más largas (ej. "Topic" no afecta "Tropical")
+     * usando límites Unicode [\\p{L}\\p{N}] (funciona incluso con guiones bajos como "_topic_").
+     */
+    private static Pattern buildRulePattern(String rawRule, boolean wholeWord) {
+        if (rawRule == null) return null;
+        String r = rawRule.trim();
+        if (r.isEmpty()) return null;
+        String quoted = Pattern.quote(r);
+        String prefix = "";
+        String suffix = "";
+        if (wholeWord) {
+            if (Character.isLetterOrDigit(r.charAt(0))) prefix = "(?<![\\p{L}\\p{N}])";
+            if (Character.isLetterOrDigit(r.charAt(r.length() - 1))) suffix = "(?![\\p{L}\\p{N}])";
+        }
+        return Pattern.compile(prefix + quoted + suffix, Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    }
+
+    /**
+     * Quita una palabra/texto específico eliminando también de forma inteligente el guión (-, –, —)
+     * pegado a ella sin romper nunca el separador real " - " entre intérprete y canción.
+     */
+    public static String stripTokenWithSmartDash(String input, String targetText, boolean wholeWord) {
+        if (input == null || input.isEmpty() || targetText == null || targetText.trim().isEmpty()) {
+            return input == null ? "" : input;
+        }
+        Pattern pat = buildRulePattern(targetText, wholeWord);
+        if (pat == null) return input;
+        Matcher m = pat.matcher(input);
+        StringBuffer sb = new StringBuffer();
+        boolean matchedAny = false;
+        while (m.find()) {
+            matchedAny = true;
+            m.appendReplacement(sb, "\u0001"); // marcador temporal para saber dónde hubo eliminación
+        }
+        if (!matchedAny) return input;
+        m.appendTail(sb);
+        String out = sb.toString();
+
+        // 1) Entre dos guiones: "Bryan Adams - [eliminado] - Heaven" -> "Bryan Adams - Heaven"
+        out = out.replaceAll("\\s*[-–—]\\s*\\u0001\\s*[-–—]\\s*", " - ");
+        // 2) Dentro de paréntesis/corchetes: "([eliminado] - Remix)" -> "(Remix)", "([eliminado])" -> " "
+        out = out.replaceAll("([(\\[])\\s*\\u0001\\s*[-–—,:;]*\\s*", "$1");
+        out = out.replaceAll("\\s*[-–—,:;]*\\s*\\u0001\\s*([)\\]])", "$1");
+        // 3) Guión pegado antes del texto cuando luego NO sigue otra parte (ej. "Heaven - Topic", "Heaven - Topic (Remix)")
+        out = out.replaceAll("\\s*[-–—]+\\s*\\u0001(?=\\s*(?:$|[(]|\\[))", " ");
+        // 4) Guión pegado después del texto cuando empieza la cadena o precede otra palabra (ej. "Topic - Heaven")
+        out = out.replaceAll("(^|[(\\[])\\s*\\u0001\\s*[-–—]+\\s*", "$1");
+        // 5) Resto de marcadores -> espacio
+        out = out.replace("\u0001", " ");
+
+        // Limpiar restos: paréntesis vacíos, guiones dobles o guiones sueltos al inicio/final
+        return collapseLeftoverDashes(out);
+    }
+
+    private static String collapseLeftoverDashes(String s) {
+        if (s == null) return "";
+        String out = s;
+        out = out.replaceAll("\\(\\s*[-–—_,;:\\s]*\\)|\\[\\s*[-–—_,;:\\s]*\\]", " ");
+        out = out.replaceAll("\\s*[-–—]+(?:\\s+[-–—]+)+\\s*", " - ");
+        out = out.replaceAll("\\s*[-–—]{2,}\\s*", " - ");
+        out = out.replaceAll("\\s{2,}", " ");
+        out = out.replaceAll("^[\\s\\-–—,:;]+|[\\s\\-–—,:;]+$", "").trim();
+        return out;
+    }
+
+    /** Indica si una canción contiene el texto específico indicado (ignora mayúsculas/minúsculas). */
+    public static boolean matchesSpecificText(String text, String targetText, boolean wholeWord) {
+        if (text == null || text.isEmpty() || targetText == null || targetText.trim().isEmpty()) return false;
+        Pattern p = buildRulePattern(targetText, wholeWord);
+        return p != null && p.matcher(text).find();
+    }
+
+    /**
+     * Quita ÚNICAMENTE un texto específico (con su guión pegado) de una canción,
+     * conservando el resto del nombre intacto (con opción de aplicar Title Case exacto).
+     */
+    public static CleanResult removeSpecificText(String currentDisplay, String id3Artist, String id3Title,
+                                                 String fileName, String targetText,
+                                                 boolean wholeWord, boolean keepTitleCase) {
+        String baseDisplay = currentDisplay != null ? currentDisplay.trim() : "";
+        String cleanA = id3Artist != null && !isUnknownArtist(id3Artist) ? id3Artist.trim() : "";
+        String updatedDisp = stripTokenWithSmartDash(baseDisplay, targetText, wholeWord);
+        String updatedArtist = cleanA.isEmpty() ? "" : stripTokenWithSmartDash(cleanA, targetText, wholeWord);
+
+        boolean dispChanged = !updatedDisp.equals(baseDisplay);
+        boolean artistChanged = !cleanA.isEmpty() && !updatedArtist.equals(cleanA);
+        if (!dispChanged && !artistChanged) {
+            return new CleanResult(cleanA, baseDisplay, baseDisplay, sanitizeFileName(baseDisplay), false);
+        }
+
+        // Normalizar espacios y separador principal " - "
+        String work = collapseLeftoverDashes(updatedDisp.replaceAll("\\s{2,}", " ").trim());
+        String finalArtist = updatedArtist;
+        String finalTitle = work;
+        String[] parts = trySplitArtistTitle(work);
+        if (parts != null) {
+            finalArtist = parts[0].trim();
+            finalTitle = parts[1].trim();
+        } else if (!finalArtist.isEmpty() && work.toLowerCase(Locale.ROOT).startsWith((finalArtist + " ").toLowerCase(Locale.ROOT))) {
+            // Mantiene el artista si no había guión
+        } else if (finalTitle.isEmpty()) {
+            finalTitle = baseDisplay;
+        }
+
+        if (keepTitleCase) {
+            finalArtist = finalArtist.isEmpty() ? "" : toStrictTitleCase(collapseLeftoverDashes(finalArtist));
+            finalTitle = toStrictTitleCase(collapseLeftoverDashes(finalTitle));
+            if (parts != null && !finalArtist.isEmpty() && !finalTitle.isEmpty()) {
+                work = finalArtist + " - " + finalTitle;
+            } else {
+                work = finalTitle;
+            }
+        } else if (parts != null && !finalArtist.isEmpty() && !finalTitle.isEmpty()) {
+            work = finalArtist + " - " + finalTitle;
+        }
+
+        String displayName = work.trim();
+        if (displayName.isEmpty()) displayName = baseDisplay;
+        boolean changed = !displayName.equals(baseDisplay) || artistChanged;
+        return new CleanResult(finalArtist, finalTitle, displayName, sanitizeFileName(displayName), changed);
+    }
+
     private static String applyCustomRules(String s, List<String> customRules) {
         if (s == null || s.isEmpty() || customRules == null || customRules.isEmpty()) return s == null ? "" : s;
         String out = s;
@@ -216,8 +340,7 @@ public final class NameCleaner {
             if (rule == null) continue;
             String r = rule.trim();
             if (r.isEmpty()) continue;
-            out = Pattern.compile(Pattern.quote(r), Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE)
-                    .matcher(out).replaceAll(" ");
+            out = stripTokenWithSmartDash(out, r, true);
         }
         return out;
     }

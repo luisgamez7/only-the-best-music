@@ -456,6 +456,46 @@ public class OtbmValidatorTest {
         dt.status = DownloadManagerStore.STATUS_PAUSED;
         check("DownloadManagerStore progress percent", dt.progressPercent() == 50, "pct=" + dt.progressPercent());
 
+        // --- v5.3 Specific text & smart attached-dash removal ---
+        NameCleaner.CleanResult tMid = NameCleaner.removeSpecificText(
+                "Bryan Adams - Topic - Heaven", "Bryan Adams - Topic", "Heaven", "", "topic", true, true);
+        check("v5.3 removes Topic between dashes cleanly",
+                tMid.changed && "Bryan Adams - Heaven".equals(tMid.displayName) && "Bryan Adams".equals(tMid.artist),
+                "got=" + tMid.displayName + " / artist=" + tMid.artist);
+        NameCleaner.CleanResult tEnd = NameCleaner.removeSpecificText(
+                "Bryan Adams - Heaven - Topic", "Bryan Adams", "Heaven - Topic", "", "Topic", true, true);
+        check("v5.3 removes trailing - Topic cleanly",
+                tEnd.changed && "Bryan Adams - Heaven".equals(tEnd.displayName),
+                "got=" + tEnd.displayName);
+        NameCleaner.CleanResult tStart = NameCleaner.removeSpecificText(
+                "Topic - Heaven", "", "Topic - Heaven", "", "topic", true, true);
+        check("v5.3 removes leading Topic - cleanly",
+                tStart.changed && "Heaven".equals(tStart.displayName),
+                "got=" + tStart.displayName);
+        NameCleaner.CleanResult tParen = NameCleaner.removeSpecificText(
+                "Bryan Adams - Heaven (Topic)", "Bryan Adams", "Heaven", "", "Topic", true, true);
+        check("v5.3 removes (Topic) empty parens cleanly",
+                tParen.changed && "Bryan Adams - Heaven".equals(tParen.displayName),
+                "got=" + tParen.displayName);
+        NameCleaner.CleanResult tBeforeParen = NameCleaner.removeSpecificText(
+                "Bryan Adams - Please For Give Me - Topic (Techo Remix)", "Bryan Adams", "Please For Give Me", "", "Topic", true, true);
+        check("v5.3 removes - Topic before (Techo Remix) cleanly",
+                tBeforeParen.changed && "Bryan Adams - Please For Give Me (Techo Remix)".equals(tBeforeParen.displayName),
+                "got=" + tBeforeParen.displayName);
+        NameCleaner.CleanResult tSafe = NameCleaner.removeSpecificText(
+                "Luis - Hot Tropical Night", "Luis", "Hot Tropical Night", "", "Topic", true, true);
+        NameCleaner.CleanResult tSafe2 = NameCleaner.removeSpecificText(
+                "Luis - Topical Storm", "Luis", "Topical Storm", "", "Topic", true, true);
+        check("v5.3 whole-word protects Topical/Tropical",
+                !tSafe.changed && !tSafe2.changed,
+                "got=" + tSafe.displayName + " / " + tSafe2.displayName);
+        NameCleaner.CleanResult tRuleDash = NameCleaner.clean(
+                "bryan_adams_-_topic_-_heaven.mp3", "", "", "bryan_adams_-_topic_-_heaven.mp3",
+                Arrays.asList("Topic"));
+        check("v5.3 custom rule Topic works inside full NameCleaner.clean",
+                "Bryan Adams - Heaven".equals(tRuleDash.displayName),
+                "got=" + tRuleDash.displayName);
+
         if (fail > 0) {
             System.out.println("UNIT SUMMARY: " + pass + " passed, " + fail + " failed");
             System.exit(1);

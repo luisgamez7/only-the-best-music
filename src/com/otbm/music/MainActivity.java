@@ -1573,7 +1573,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         titleWrap.addView(appTitle);
 
         TextView verBadge = new TextView(this);
-        verBadge.setText("v5.2");
+        verBadge.setText("v5.3");
         verBadge.setTextSize(10);
         verBadge.setTypeface(null, Typeface.BOLD);
         verBadge.setTextColor(cGreen);
@@ -8591,7 +8591,7 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 updatePlayerDialogContent();
             }
         }));
-        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v5.2)", cText, new View.OnClickListener() {
+        menu.addView(makeMenuRow("📜  Historial de cambios (v1.0 → v5.3)", cText, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 dlg.dismiss();
                 showAboutChangelogDialog();
@@ -8857,7 +8857,12 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
     }
 
     private void showAboutChangelogDialog() {
-        String log = "v5.2 — Descargar, Recortar multi-segmento y Divisor automático\n"
+        String log = "v5.3 — Quitar texto específico (ej. Topic) con guión inteligente\n"
+                + "• Nueva casilla rápida «🧹 Quitar texto específico» en Limpieza automática: escribe cualquier palabra o frase (ej. Topic, VEVO, Promo) y ve EN VIVO solo las canciones que la contienen (antes → después).\n"
+                + "• Limpieza inteligente del guión pegado: aunque escribas solo «Topic» sin guión, borra automáticamente el «-» o «–» sobrante antes, después, en medio («Artista - Topic - Canción» → «Artista - Canción») o dentro de paréntesis.\n"
+                + "• Protección opcional de «Palabra completa» (activa por defecto) para que «Topic» nunca corte palabras como «Tropical».\n"
+                + "• Casilla opcional para guardarlo también como regla permanente (y respaldarlo en Descargas/OnlyTheBestMusic-Respaldo) y reutiliza vista previa con casillas, barra de progreso, archivo físico + MP3 ID3 y Deshacer.\n\n"
+                + "v5.2 — Descargar, Recortar multi-segmento y Divisor automático\n"
                 + "• Nueva pantalla «⬇ Descargar / Recortar» (en Herramientas, al compartir enlaces desde otras apps y con aviso automático si copiaste un enlace).\n"
                 + "• Por enlace público: vista previa (miniatura, título, duración, formatos y tamaño), aviso de datos móviles, descarga completa o por fragmento (mm:ss y barra doble), cola con pausa/reanudar/cancelar (HTTP Range en segundo plano) e historial.\n"
                 + "• Desde mi teléfono (100% offline): elige cualquier video o audio sin tocar el original; recorta con barra doble y vista previa de fotogramas, preescucha el fragmento, extrae audio (M4A AAC 128–320k / WAV / MP3 directo), aplica fundido entrada/salida, añade varios fragmentos en una sola sesión y detecta capítulos/silencios automáticamente.\n"
@@ -9619,6 +9624,14 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         cleanNowBtn.setBackground(roundRect(cPrimary, 12, 0, 0));
         box.addView(cleanNowBtn);
 
+        TextView specificBtn = makeMenuRow("🧹  Quitar texto específico (ej. Topic, VEVO…)", cGreen, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                showRemoveSpecificTextDialog("");
+            }
+        });
+        box.addView(specificBtn);
+
         // Deshacer última limpieza
         final boolean hasUndo = !prefs.getLastCleanUndoJson().isEmpty();
         TextView undoBtn = makeMenuRow(
@@ -10016,6 +10029,299 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         }).start();
     }
 
+    private void showRemoveSpecificTextDialog(final String prefill) {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(18), dp(18), dp(14));
+        box.setBackground(roundRect(cSurface, 18, cBorder, Math.max(1, dp(0.75f))));
+
+        TextView t = new TextView(this);
+        t.setText("🧹 Quitar texto específico");
+        t.setTextSize(17);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(cText);
+        box.addView(t);
+
+        TextView sub = new TextView(this);
+        sub.setText("Escribe la palabra o texto a quitar (ej. Topic). Ignora mayúsculas/minúsculas y elimina automáticamente el guión «-» pegado sin dañar el separador real «Artista - Canción».");
+        sub.setTextSize(11);
+        sub.setTextColor(cTextMuted);
+        sub.setPadding(0, dp(3), 0, dp(8));
+        box.addView(sub);
+
+        final EditText etQuery = new EditText(this);
+        etQuery.setHint("Ejemplos: Topic   ·   VEVO   ·   DJ Promo");
+        etQuery.setText(prefill != null ? prefill : "");
+        etQuery.setSingleLine(true);
+        etQuery.setTextSize(14);
+        etQuery.setTextColor(cText);
+        etQuery.setHintTextColor(cTextMuted);
+        etQuery.setPadding(dp(12), dp(10), dp(12), dp(10));
+        etQuery.setBackground(roundRect(cBg, 12, cBorder, Math.max(1, dp(0.75f))));
+        box.addView(etQuery, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Opciones: Palabra completa + Guardar regla permanente
+        final boolean[] wholeWord = {true};
+        final boolean[] saveRule = {true};
+        final boolean[] doPhysical = {prefs.isCleanRenamePhysical()};
+
+        LinearLayout optRow = new LinearLayout(this);
+        optRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams orLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        orLp.topMargin = dp(8);
+
+        final TextView wwPill = makeSmallPill("✓ Palabra completa", cPrimarySoft, cPrimary);
+        final TextView srPill = makeSmallPill("✓ Guardar regla", cGreenSoft, cGreen);
+        optRow.addView(wwPill, makePillLp(1f, dp(6)));
+        optRow.addView(srPill, makePillLp(1f, 0));
+        box.addView(optRow, orLp);
+
+        // Selector rápido de modo (Solo pantalla / Archivo + MP3 ID3)
+        LinearLayout modeRow = new LinearLayout(this);
+        modeRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams mrLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mrLp.topMargin = dp(6);
+        final TextView mVisPill = makeSmallPill(
+                !doPhysical[0] ? "✓ Solo pantalla" : "Solo pantalla",
+                !doPhysical[0] ? cPrimarySoft : cSurfaceAlt, !doPhysical[0] ? cPrimary : cTextMuted);
+        final TextView mPhyPill = makeSmallPill(
+                doPhysical[0] ? "✓ Archivo + MP3 ID3" : "Archivo + MP3 ID3",
+                doPhysical[0] ? cGreenSoft : cSurfaceAlt, doPhysical[0] ? cGreen : cTextMuted);
+        modeRow.addView(mVisPill, makePillLp(1f, dp(6)));
+        modeRow.addView(mPhyPill, makePillLp(1.1f, 0));
+        box.addView(modeRow, mrLp);
+
+        final TextView countTv = new TextView(this);
+        countTv.setTextSize(12);
+        countTv.setTypeface(null, Typeface.BOLD);
+        countTv.setTextColor(cPrimary);
+        countTv.setPadding(0, dp(9), 0, dp(5));
+        box.addView(countTv);
+
+        LinearLayout selRow = new LinearLayout(this);
+        selRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams slLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slLp.bottomMargin = dp(6);
+        final TextView allBtn = makeSmallPill("✓ Marcar todas", cSurfaceAlt, cPrimary);
+        final TextView noneBtn = makeSmallPill("○ Ninguna", cSurfaceAlt, cTextMuted);
+        selRow.addView(allBtn, makePillLp(1f, dp(6)));
+        selRow.addView(noneBtn, makePillLp(1f, 0));
+        box.addView(selRow, slLp);
+
+        ScrollView sv = new ScrollView(this);
+        final LinearLayout listCol = new LinearLayout(this);
+        listCol.setOrientation(LinearLayout.VERTICAL);
+        sv.addView(listCol);
+        int maxH = Math.min((int) (getResources().getDisplayMetrics().heightPixels * 0.36f), dp(250));
+        box.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxH));
+
+        final List<CleanPreviewItem> matched = new ArrayList<>();
+        final List<TextView> rowViews = new ArrayList<>();
+
+        final Runnable paintRows = new Runnable() {
+            @Override public void run() {
+                for (int i = 0; i < matched.size() && i < rowViews.size(); i++) {
+                    CleanPreviewItem item = matched.get(i);
+                    TextView rv = rowViews.get(i);
+                    rv.setText((item.selected ? "✓ " : "○ ") + item.oldName + "\n→ " + item.clean.displayName);
+                    rv.setBackground(roundRect(item.selected ? cPrimarySoft : cSurfaceAlt, 10, 0, 0));
+                    rv.setTextColor(cText);
+                }
+            }
+        };
+
+        final Runnable refreshMatches = new Runnable() {
+            @Override public void run() {
+                matched.clear();
+                rowViews.clear();
+                listCol.removeAllViews();
+                String q = etQuery.getText().toString().trim();
+                if (q.isEmpty()) {
+                    countTv.setText("Escribe una palabra o texto arriba para ver las canciones que coinciden.");
+                    countTv.setTextColor(cTextMuted);
+                    return;
+                }
+                for (Song s : allSongs) {
+                    if (s == null) continue;
+                    NameCleaner.CleanResult cr = NameCleaner.removeSpecificText(
+                            s.title, s.artist, s.originalTitle, s.path, q, wholeWord[0], true);
+                    if (cr.changed && !cr.displayName.isEmpty()) {
+                        matched.add(new CleanPreviewItem(s, s.title, cr));
+                    }
+                }
+                if (matched.isEmpty()) {
+                    countTv.setText("0 canciones contienen «" + q + "».");
+                    countTv.setTextColor(cTextMuted);
+                    return;
+                }
+                countTv.setText(matched.size() + " canción(es) contienen «" + q + "» (desmarca si alguna es excepción):");
+                countTv.setTextColor(cGreen);
+                int previewCap = Math.min(matched.size(), 250);
+                for (int i = 0; i < previewCap; i++) {
+                    final CleanPreviewItem item = matched.get(i);
+                    final TextView row = new TextView(MainActivity.this);
+                    row.setTextSize(12);
+                    row.setPadding(dp(10), dp(7), dp(10), dp(7));
+                    row.setOnClickListener(new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            item.selected = !item.selected;
+                            paintRows.run();
+                        }
+                    });
+                    rowViews.add(row);
+                    LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    rlp.bottomMargin = dp(5);
+                    listCol.addView(row, rlp);
+                }
+                if (matched.size() > previewCap) {
+                    TextView more = new TextView(MainActivity.this);
+                    more.setText("… y " + (matched.size() - previewCap) + " canciones más (también se limpiarán al aplicar).");
+                    more.setTextSize(11);
+                    more.setTextColor(cTextMuted);
+                    more.setPadding(dp(6), dp(4), dp(6), dp(4));
+                    listCol.addView(more);
+                }
+                paintRows.run();
+            }
+        };
+
+        wwPill.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                wholeWord[0] = !wholeWord[0];
+                wwPill.setText(wholeWord[0] ? "✓ Palabra completa" : "○ Texto parcial");
+                wwPill.setBackground(roundRect(wholeWord[0] ? cPrimarySoft : cSurfaceAlt, 14, 0, 0));
+                wwPill.setTextColor(wholeWord[0] ? cPrimary : cTextMuted);
+                refreshMatches.run();
+            }
+        });
+        srPill.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                saveRule[0] = !saveRule[0];
+                srPill.setText(saveRule[0] ? "✓ Guardar regla" : "○ Solo esta vez");
+                srPill.setBackground(roundRect(saveRule[0] ? cGreenSoft : cSurfaceAlt, 14, 0, 0));
+                srPill.setTextColor(saveRule[0] ? cGreen : cTextMuted);
+            }
+        });
+        mVisPill.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                doPhysical[0] = false;
+                prefs.setCleanRenamePhysical(false);
+                mVisPill.setText("✓ Solo pantalla");
+                mVisPill.setBackground(roundRect(cPrimarySoft, 14, 0, 0));
+                mVisPill.setTextColor(cPrimary);
+                mPhyPill.setText("Archivo + MP3 ID3");
+                mPhyPill.setBackground(roundRect(cSurfaceAlt, 14, 0, 0));
+                mPhyPill.setTextColor(cTextMuted);
+            }
+        });
+        mPhyPill.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                doPhysical[0] = true;
+                prefs.setCleanRenamePhysical(true);
+                mVisPill.setText("Solo pantalla");
+                mVisPill.setBackground(roundRect(cSurfaceAlt, 14, 0, 0));
+                mVisPill.setTextColor(cTextMuted);
+                mPhyPill.setText("✓ Archivo + MP3 ID3");
+                mPhyPill.setBackground(roundRect(cGreenSoft, 14, 0, 0));
+                mPhyPill.setTextColor(cGreen);
+            }
+        });
+        allBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                for (CleanPreviewItem item : matched) item.selected = true;
+                paintRows.run();
+            }
+        });
+        noneBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                for (CleanPreviewItem item : matched) item.selected = false;
+                paintRows.run();
+            }
+        });
+
+        etQuery.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) { refreshMatches.run(); }
+        });
+        refreshMatches.run();
+
+        TextView applyBtn = makeMenuRow("🧹  Quitar de las canciones marcadas", Color.WHITE, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                String q = etQuery.getText().toString().trim();
+                if (q.isEmpty()) {
+                    Toast.makeText(MainActivity.this, "Escribe primero la palabra o texto a quitar", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                List<CleanPreviewItem> chosen = new ArrayList<>();
+                for (CleanPreviewItem item : matched) {
+                    if (item.selected) chosen.add(item);
+                }
+                if (saveRule[0]) {
+                    List<String> rules = prefs.getCustomCleanRules();
+                    boolean exists = false;
+                    for (String r : rules) {
+                        if (r.equalsIgnoreCase(q)) { exists = true; break; }
+                    }
+                    if (!exists) {
+                        rules.add(q);
+                        prefs.setCustomCleanRules(rules);
+                        BackupManager.scheduleExternalBackup(MainActivity.this, prefs, db, songById);
+                    }
+                }
+                if (chosen.isEmpty()) {
+                    Toast.makeText(MainActivity.this,
+                            saveRule[0] ? "Regla guardada para futuras canciones ✓ (no hubo marcadas)" : "No hay canciones marcadas para cambiar",
+                            Toast.LENGTH_LONG).show();
+                    if (saveRule[0]) dlg.dismiss();
+                    return;
+                }
+                dlg.dismiss();
+                if (doPhysical[0] && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    List<Uri> uris = new ArrayList<>();
+                    for (CleanPreviewItem item : chosen) {
+                        if (item.song.contentUri != null && "content".equals(item.song.contentUri.getScheme())) {
+                            uris.add(item.song.contentUri);
+                        }
+                    }
+                    if (!uris.isEmpty()) {
+                        try {
+                            pendingCleanItems = new ArrayList<>(chosen);
+                            PendingIntent pi = MediaStore.createWriteRequest(getContentResolver(), uris);
+                            startIntentSenderForResult(pi.getIntentSender(), REQ_CLEAN_WRITE_PERM, null, 0, 0, 0);
+                            return;
+                        } catch (Throwable ignored) {}
+                    }
+                }
+                executeCleanBatchWithProgress(chosen, doPhysical[0]);
+            }
+        });
+        applyBtn.setGravity(Gravity.CENTER);
+        applyBtn.setBackground(roundRect(cGreen, 12, 0, 0));
+        LinearLayout.LayoutParams apLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        apLp.topMargin = dp(8);
+        box.addView(applyBtn, apLp);
+
+        TextView back = new TextView(this);
+        back.setText("Volver");
+        back.setGravity(Gravity.CENTER);
+        back.setTextColor(cTextMuted);
+        back.setPadding(dp(8), dp(8), dp(8), dp(2));
+        back.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); showCleanNamesDialog(); }
+        });
+        box.addView(back);
+        showRoundedDialog(dlg, box);
+    }
+
     private void showCustomCleanRulesDialog() {
         final Dialog dlg = new Dialog(this);
         dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -10032,14 +10338,14 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
         box.addView(t);
 
         TextView sub = new TextView(this);
-        sub.setText("Escribe una palabra o texto por línea para que el reproductor lo elimine SIEMPRE de tus títulos.");
+        sub.setText("Escribe una palabra o texto por línea. Ahora quita automáticamente el guión «-» pegado (ej. escribir solo «Topic» limpia «Artista - Topic - Canción» → «Artista - Canción») y respeta palabras completas.");
         sub.setTextSize(12);
         sub.setTextColor(cTextMuted);
         sub.setPadding(0, dp(3), 0, dp(8));
         box.addView(sub);
 
         final EditText et = new EditText(this);
-        et.setHint("Ejemplos:\nDJ Fulano Promo\nMiPaginaWeb.com\n(Exclusivo)");
+        et.setHint("Ejemplos:\nTopic\nDJ Fulano Promo\nMiPaginaWeb.com\n(Exclusivo)");
         et.setText(prefs.getCustomCleanRulesRaw());
         et.setGravity(Gravity.TOP | Gravity.START);
         et.setTextSize(13);
@@ -10067,6 +10373,14 @@ public class MainActivity extends Activity implements MusicService.PlaybackListe
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         sLp.topMargin = dp(10);
         box.addView(save, sLp);
+
+        TextView quickRemove = makeMenuRow("🧹  Quitar una palabra ahora (vista previa)", cPrimary, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                showRemoveSpecificTextDialog("");
+            }
+        });
+        box.addView(quickRemove);
 
         TextView back = new TextView(this);
         back.setText("Volver");
